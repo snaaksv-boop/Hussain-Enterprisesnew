@@ -33,6 +33,29 @@ app.use((_req, res, next) => {
   next();
 });
 
+// Optional allowlisted CORS support when frontend is hosted on a separate origin (e.g. Netlify)
+const allowedOrigins = new Set(
+  String(process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+);
+
+app.use('/api', (req, res, next) => {
+  const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+  if (origin && allowedOrigins.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 // CSRF protection for mutating API requests + lightweight cloud sync version tracking
 app.use('/api', (req, res, next) => {
   const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);

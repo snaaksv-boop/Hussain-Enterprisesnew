@@ -27,14 +27,17 @@ interface FetchOpts {
   params?: Record<string, string | number | undefined | null>;
 }
 
+const API_BASE = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
 export function buildUrl(path: string, params?: Record<string, string | number | undefined | null>): string {
-  if (!params) return path;
+  const fullPath = API_BASE && path.startsWith('/api') ? `${API_BASE}${path}` : path;
+  if (!params) return fullPath;
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   }
   const s = qs.toString();
-  return s ? `${path}?${s}` : path;
+  return s ? `${fullPath}?${s}` : fullPath;
 }
 
 export async function apiFetch<T = Record<string, unknown>>(path: string, opts: FetchOpts = {}): Promise<T> {
@@ -54,14 +57,22 @@ export async function apiFetch<T = Record<string, unknown>>(path: string, opts: 
     onUnauthorized?.();
     throw new Error('Session expired. Please sign in again.');
   }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const text = await res.text();
+  const looksLikeHtml = contentType.includes('text/html') || /^\s*<!doctype|^\s*<html/i.test(text);
   let json: Record<string, unknown> = {};
-  try {
-    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    json = { error: text || 'Unexpected response' };
+  if (looksLikeHtml) {
+    json = {
+      error: `Backend API (/api) is not running on this host (HTTP ${res.status}). Static hosts like Netlify serve only frontend files. Deploy the full app on a Node.js host (AI Studio Publish, Render, Railway, or VPS), or set VITE_API_BASE_URL to your backend server URL.`,
+    };
+  } else {
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      json = { error: text.slice(0, 240) || 'Unexpected response' };
+    }
   }
-  if (!res.ok) {
+  if (!res.ok || looksLikeHtml) {
     throw new Error(String(json.error || `Request failed (${res.status})`));
   }
   if (method !== 'GET' && !path.startsWith('/api/auth/') && !path.startsWith('/api/sync/')) {
@@ -94,7 +105,7 @@ export async function apiFetchUploadDataUrl(uploadId: string): Promise<string | 
   if (!uploadId) return null;
   const headers: Record<string, string> = {};
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
-  const res = await fetch(`/api/uploads/${encodeURIComponent(uploadId)}`, { headers });
+  const res = await fetch(buildUrl(`/api/uploads/${encodeURIComponent(uploadId)}`), { headers });
   if (!res.ok) return null;
   const blob = await res.blob();
   return await new Promise<string>((resolve) => {
