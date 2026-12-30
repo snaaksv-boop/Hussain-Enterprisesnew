@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import type { AuthUser, BankAccount, Branch, PageKey, ToastItem } from './types';
 import { auth, googleProvider } from './firebase';
 import { apiFetch, apiFetchUploadDataUrl } from './lib/api';
@@ -36,12 +46,41 @@ import { HrStaffPage } from './pages/HrStaffPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
+function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err);
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password login is not enabled yet in Firebase Console. Open Authentication → Sign-in method → enable Email/Password.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Invalid email or password. If you created this account with Google, tap "Set / Reset Password" or use Sign in with Google.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'This email is already registered. Please switch to Sign In or tap "Set / Reset Password".';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password must be at least 6 characters.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Please wait a minute and try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This domain is not authorized in Firebase Console → Authentication → Settings → Authorized domains.';
+  }
+  return msg || 'Authentication failed. Please try again.';
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [booting, setBooting] = useState(false);
   const [bootMessage, setBootMessage] = useState('');
   const [bootError, setBootError] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [quotaError, setQuotaError] = useState(false);
 
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -110,6 +149,76 @@ export default function App() {
     setDataRefreshKey((k) => k + 1);
   }, [refreshSettings, refreshBranches, refreshBanks]);
 
+  const hydrateErpForUser = useCallback(
+    async (signedIn: User, isCancelled?: () => boolean) => {
+      setBooting(true);
+      setBootError('');
+      setAuthInfo('');
+      setQuotaError(false);
+      setNeedsEmailVerification(false);
+      try {
+        setBootMessage('Initializing ERP workspace...');
+        await ensureEngineBooted();
+        wipeAndResetEngine();
+
+        setBootMessage('Loading saved data from Firebase Cloud...');
+        const rest = await restoreFromFirebase({ onProgress: setBootMessage });
+
+        if (!rest.restored) {
+          setBootMessage('Setting up initial Hussain Enterprises data...');
+          seedDefaultErpData();
+          bindGoogleUserToErp({
+            name: signedIn.displayName || 'Administrator',
+            email: signedIn.email || '',
+          });
+          setBootMessage('Saving initial data to Firebase Cloud...');
+          await pushToFirebase({
+            user: signedIn,
+            onlyDirty: false,
+            onProgress: setBootMessage,
+          });
+        }
+
+        if (isCancelled?.()) return;
+
+        const erpUser = bindGoogleUserToErp({
+          name: signedIn.displayName || 'Administrator',
+          email: signedIn.email || '',
+        });
+
+        setUser(erpUser);
+        setActiveBranchId('all');
+        setPage('dashboard');
+        await Promise.all([refreshSettings(), refreshBranches(), refreshBanks()]);
+        if (rest.restored) {
+          toast('success', `Loaded ${rest.restoredRows} records from Firebase Cloud.`);
+        } else {
+          toast('success', 'ERP initialized and backed up to Firebase Cloud.');
+        }
+      } catch (err) {
+        if (isCancelled?.()) return;
+        const quota = isQuotaExceededError(err);
+        setQuotaError(quota);
+        const raw = err instanceof Error ? err.message : String(err);
+        if (quota) {
+          setBootError('Firebase daily free quota exceeded. Quota resets tomorrow at midnight Pacific time.');
+        } else if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+          setBootError('Access denied by Firebase security rules. Please sign in with the authorized owner account.');
+        } else {
+          setBootError(raw || 'Failed to load ERP data from Firebase.');
+        }
+        clearErpUser();
+        setUser(null);
+      } finally {
+        if (!isCancelled?.()) {
+          setBooting(false);
+          setBootMessage('');
+        }
+      }
+    },
+    [refreshSettings, refreshBranches, refreshBanks, toast],
+  );
+
   // Listen to Firebase Auth state & hydrate ERP directly from Firestore
   useEffect(() => {
     let cancelled = false;
@@ -121,7 +230,7 @@ export default function App() {
         clearErpUser();
         setUser(null);
         setBooting(false);
-        setBootError('');
+        setNeedsEmailVerification(false);
         setQuotaError(false);
         setSettings({});
         setBranches([]);
@@ -133,81 +242,18 @@ export default function App() {
         clearErpUser();
         setUser(null);
         setBooting(false);
-        setBootError('Please verify your Google account email address to access the ERP.');
+        setNeedsEmailVerification(true);
         return;
       }
 
-      void (async () => {
-        setBooting(true);
-        setBootError('');
-        setQuotaError(false);
-        try {
-          setBootMessage('Initializing ERP workspace...');
-          await ensureEngineBooted();
-          wipeAndResetEngine();
-
-          setBootMessage('Loading saved data from Firebase Cloud...');
-          const rest = await restoreFromFirebase({ onProgress: setBootMessage });
-
-          if (!rest.restored) {
-            setBootMessage('Setting up initial Hussain Enterprises data...');
-            seedDefaultErpData();
-            bindGoogleUserToErp({
-              name: signedIn.displayName || 'Administrator',
-              email: signedIn.email || '',
-            });
-            setBootMessage('Saving initial data to Firebase Cloud...');
-            await pushToFirebase({
-              user: signedIn,
-              onlyDirty: false,
-              onProgress: setBootMessage,
-            });
-          }
-
-          if (cancelled) return;
-
-          const erpUser = bindGoogleUserToErp({
-            name: signedIn.displayName || 'Administrator',
-            email: signedIn.email || '',
-          });
-
-          setUser(erpUser);
-          setActiveBranchId('all');
-          setPage('dashboard');
-          await Promise.all([refreshSettings(), refreshBranches(), refreshBanks()]);
-          if (rest.restored) {
-            toast('success', `Loaded ${rest.restoredRows} records from Firebase Cloud.`);
-          } else {
-            toast('success', 'ERP initialized and backed up to Firebase Cloud.');
-          }
-        } catch (err) {
-          if (cancelled) return;
-          const quota = isQuotaExceededError(err);
-          setQuotaError(quota);
-          const raw = err instanceof Error ? err.message : String(err);
-          if (quota) {
-            setBootError('Firebase daily free quota exceeded. Quota resets tomorrow at midnight Pacific time.');
-          } else if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
-            setBootError('Access denied by Firebase security rules. Please sign in with the authorized owner Google account.');
-          } else {
-            setBootError(raw || 'Failed to load ERP data from Firebase.');
-          }
-          clearErpUser();
-          setUser(null);
-        } finally {
-          if (!cancelled) {
-            setBooting(false);
-            setBootMessage('');
-          }
-        }
-      })();
+      void hydrateErpForUser(signedIn, () => cancelled);
     });
 
     return () => {
       cancelled = true;
       unsub();
     };
-  }, [refreshSettings, refreshBranches, refreshBanks, toast]);
+  }, [hydrateErpForUser]);
 
   useEffect(() => {
     if (!user) return;
@@ -220,14 +266,95 @@ export default function App() {
 
   const handleGoogleSignIn = async () => {
     setBootError('');
+    setAuthInfo('');
     setQuotaError(false);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('popup-closed-by-user')) {
-        setBootError(msg);
+      const code = (err as { code?: string })?.code || '';
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setBootError(formatAuthError(err));
       }
+    }
+  };
+
+  const handleEmailSignIn = async (email: string, password: string) => {
+    setBootError('');
+    setAuthInfo('');
+    setQuotaError(false);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      if (!cred.user.emailVerified) {
+        setNeedsEmailVerification(true);
+        setAuthInfo('Please verify your email address before continuing.');
+      }
+    } catch (err) {
+      setBootError(formatAuthError(err));
+    }
+  };
+
+  const handleEmailSignUp = async (name: string, email: string, password: string) => {
+    setBootError('');
+    setAuthInfo('');
+    setQuotaError(false);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      if (name) {
+        try {
+          await updateProfile(cred.user, { displayName: name });
+        } catch { /* non-fatal */ }
+      }
+      await sendEmailVerification(cred.user);
+      setNeedsEmailVerification(true);
+      setAuthInfo(`Verification email sent to ${email}. Verify it to sign in.`);
+    } catch (err) {
+      setBootError(formatAuthError(err));
+    }
+  };
+
+  const handleResetPassword = async (email: string) => {
+    setBootError('');
+    setAuthInfo('');
+    if (!email) {
+      setBootError('Please enter your email address above first, then tap "Set / Reset Password".');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setAuthInfo(`Password reset/setup link sent to ${email}. Check your inbox (and spam folder).`);
+    } catch (err) {
+      setBootError(formatAuthError(err));
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!auth.currentUser) return;
+    setBootError('');
+    setAuthInfo('');
+    try {
+      await sendEmailVerification(auth.currentUser);
+      setAuthInfo(`Verification email resent to ${auth.currentUser.email}.`);
+    } catch (err) {
+      setBootError(formatAuthError(err));
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (!auth.currentUser) return;
+    setBootError('');
+    setAuthInfo('');
+    try {
+      await auth.currentUser.reload();
+      // Refresh ID token so Firestore rules see email_verified == true immediately
+      await auth.currentUser.getIdToken(true);
+      if (auth.currentUser.emailVerified) {
+        setNeedsEmailVerification(false);
+        await hydrateErpForUser(auth.currentUser);
+      } else {
+        setBootError('Email is not verified yet. Please click the link inside your inbox first.');
+      }
+    } catch (err) {
+      setBootError(formatAuthError(err));
     }
   };
 
@@ -237,6 +364,9 @@ export default function App() {
     } catch { /* ignore */ }
     clearErpUser();
     setUser(null);
+    setBootError('');
+    setAuthInfo('');
+    setNeedsEmailVerification(false);
   };
 
   const openNewQuotation = () => {
@@ -258,10 +388,17 @@ export default function App() {
           loading={!authReady || booting}
           loadingMessage={!authReady ? 'Checking sign-in status...' : bootMessage}
           error={bootError}
+          infoMessage={authInfo}
           signedInEmail={fbUser?.email}
+          needsEmailVerification={needsEmailVerification}
           quotaExceeded={quotaError}
           quotaHelpUrl={getQuotaHelpUrl()}
           onSignInGoogle={() => void handleGoogleSignIn()}
+          onSignInEmail={handleEmailSignIn}
+          onSignUpEmail={handleEmailSignUp}
+          onResetPassword={handleResetPassword}
+          onResendVerification={handleResendVerification}
+          onCheckVerification={handleCheckVerification}
           onSignOut={() => void handleLogout()}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
