@@ -1,0 +1,275 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTableName(name) {
+      return name is string
+        && name.size() >= 1
+        && name.size() <= 64
+        && name.matches('^[a-z0-9_]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'parbejmusharof3@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner()
+        || (isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isWorkspaceOwnerOrAdmin(workspaceId) {
+      return isAdmin()
+        || (isVerifiedUser()
+          && exists(/databases/$(database)/documents/erp_workspaces/$(workspaceId))
+          && get(/databases/$(database)/documents/erp_workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
+    }
+
+    // --- Entity Validation Blueprints (No existing() or diff() inside) ---
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'role', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.role in ['owner', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidErpWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId', 'companyName', 'schemaVersion', 'dataVersion',
+          'tableCount', 'totalRecords', 'syncedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'companyName', 'schemaVersion', 'dataVersion',
+          'tableCount', 'totalRecords', 'syncedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 150
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && data.dataVersion is int && data.dataVersion >= 0 && data.dataVersion <= 1000000000
+        && data.tableCount is int && data.tableCount >= 0 && data.tableCount <= 100
+        && data.totalRecords is int && data.totalRecords >= 0 && data.totalRecords <= 10000000
+        && data.syncedByEmail is string && data.syncedByEmail.size() >= 5 && data.syncedByEmail.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTableManifest(data, workspaceId, tableName) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceId', 'tableName', 'chunkCount',
+          'rowCount', 'checksum', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workspaceId', 'tableName', 'chunkCount',
+          'rowCount', 'checksum', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.workspaceId is string && data.workspaceId.size() <= 64 && data.workspaceId == workspaceId
+        && data.tableName is string && data.tableName.size() <= 64 && data.tableName == tableName
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 200
+        && data.rowCount is int && data.rowCount >= 0 && data.rowCount <= 50000
+        && data.checksum is string && data.checksum.size() >= 1 && data.checksum.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTableChunk(data, workspaceId, tableName) {
+      return data.keys().hasAll([
+          'ownerId', 'workspaceId', 'tableName', 'chunkIndex',
+          'rowCount', 'rows', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workspaceId', 'tableName', 'chunkIndex',
+          'rowCount', 'rows', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.workspaceId is string && data.workspaceId.size() <= 64 && data.workspaceId == workspaceId
+        && data.tableName is string && data.tableName.size() <= 64 && data.tableName == tableName
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 200
+        && data.rowCount is int && data.rowCount >= 0 && data.rowCount <= 150
+        && data.rows is list
+        && data.rows.size() <= 150
+        && data.rows.size() == data.rowCount
+        && (data.rows.size() == 0 || data.rows[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /admins/{adminUid} ---
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser()
+        && isValidId(adminUid)
+        && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isBootstrappedOwner()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isBootstrappedOwner()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'updatedAt']);
+
+      allow delete: if isBootstrappedOwner() && isValidId(adminUid);
+    }
+
+    // --- Collection: /erp_workspaces/{workspaceId} ---
+    match /erp_workspaces/{workspaceId} {
+      allow get: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && isValidErpWorkspace(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().syncedByEmail == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && isValidErpWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().syncedByEmail == request.auth.token.email
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'companyName', 'schemaVersion', 'dataVersion',
+          'tableCount', 'totalRecords', 'syncedByEmail', 'updatedAt'
+        ])
+        && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow delete: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && isAdmin();
+
+      // --- Subcollection: /erp_workspaces/{workspaceId}/tables/{tableName} ---
+      match /tables/{tableName} {
+        allow get: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidTableName(tableName)
+          && (existing().ownerId == request.auth.uid || isWorkspaceOwnerOrAdmin(workspaceId));
+        allow list: if isVerifiedUser()
+          && (existing().ownerId == request.auth.uid || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidTableName(tableName)
+          && isValidTableManifest(incoming(), workspaceId, tableName)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/erp_workspaces/$(workspaceId))
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && incoming().ownerId == get(/databases/$(database)/documents/erp_workspaces/$(workspaceId)).data.ownerId;
+
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidTableName(tableName)
+          && isValidTableManifest(incoming(), workspaceId, tableName)
+          && incoming().ownerId == existing().ownerId
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().tableName == existing().tableName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'chunkCount', 'rowCount', 'checksum', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/erp_workspaces/$(workspaceId))
+          && isWorkspaceOwnerOrAdmin(workspaceId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidTableName(tableName)
+          && isWorkspaceOwnerOrAdmin(workspaceId);
+
+        // --- Subcollection: /erp_workspaces/{workspaceId}/tables/{tableName}/chunks/{chunkId} ---
+        match /chunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidTableName(tableName)
+            && isValidId(chunkId)
+            && (existing().ownerId == request.auth.uid || isWorkspaceOwnerOrAdmin(workspaceId));
+          allow list: if isVerifiedUser()
+            && (existing().ownerId == request.auth.uid || isAdmin());
+
+          allow create: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidTableName(tableName)
+            && isValidId(chunkId)
+            && isValidTableChunk(incoming(), workspaceId, tableName)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/erp_workspaces/$(workspaceId))
+            && isWorkspaceOwnerOrAdmin(workspaceId)
+            && incoming().ownerId == get(/databases/$(database)/documents/erp_workspaces/$(workspaceId)).data.ownerId;
+
+          allow update: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidTableName(tableName)
+            && isValidId(chunkId)
+            && isValidTableChunk(incoming(), workspaceId, tableName)
+            && incoming().ownerId == existing().ownerId
+            && incoming().workspaceId == existing().workspaceId
+            && incoming().tableName == existing().tableName
+            && incoming().chunkIndex == existing().chunkIndex
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'rowCount', 'rows', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/erp_workspaces/$(workspaceId))
+            && isWorkspaceOwnerOrAdmin(workspaceId);
+
+          allow delete: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidTableName(tableName)
+            && isValidId(chunkId)
+            && isWorkspaceOwnerOrAdmin(workspaceId);
+        }
+      }
+    }
+  }
+}

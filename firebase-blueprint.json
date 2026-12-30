@@ -1,0 +1,244 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized ERP administrator allowed to read and sync Hussain Enterprises cloud data.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified Google account email address."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Administrator display name."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin"],
+          "description": "Administrative role level."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["email", "name", "role", "createdAt", "updatedAt"]
+    },
+    "ErpWorkspace": {
+      "title": "ErpWorkspace",
+      "description": "Top-level cloud persistence workspace metadata for Hussain Enterprises ERP.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified workspace owner."
+        },
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "description": "Company display name."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Logical ERP sync schema version."
+        },
+        "dataVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing local database mutation version."
+        },
+        "tableCount": {
+          "type": "integer",
+          "description": "Number of synced ERP tables."
+        },
+        "totalRecords": {
+          "type": "integer",
+          "description": "Total number of records synced across all ERP tables."
+        },
+        "syncedByEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified email of the last user who synced."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last sync timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "companyName",
+        "schemaVersion",
+        "dataVersion",
+        "tableCount",
+        "totalRecords",
+        "syncedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ErpTableManifest": {
+      "title": "ErpTableManifest",
+      "description": "Sync manifest describing row count, chunk count, and checksum for a single ERP table.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified workspace owner."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace identifier."
+        },
+        "tableName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Allowlisted ERP table name."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of chunk documents stored under this table."
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Total row count for this table."
+        },
+        "checksum": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Deterministic SHA-256 prefix checksum to skip no-op writes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "tableName",
+        "chunkCount",
+        "rowCount",
+        "checksum",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ErpTableChunk": {
+      "title": "ErpTableChunk",
+      "description": "Native Firestore array chunk storing up to 150 rows for an ERP table (never JSON strings).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified workspace owner."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace identifier."
+        },
+        "tableName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Parent table name."
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Zero-based sequential chunk index."
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Number of rows contained in this chunk (0 to 150)."
+        },
+        "rows": {
+          "type": "array",
+          "description": "Bounded list of up to 150 native row maps (no password hashes or session tokens)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workspaceId",
+        "tableName",
+        "chunkIndex",
+        "rowCount",
+        "rows",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registry of verified administrator UIDs permitted to access ERP cloud data."
+    },
+    "/erp_workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/ErpWorkspace" },
+      "description": "Enterprise workspace metadata and sync version tracking."
+    },
+    "/erp_workspaces/{workspaceId}/tables/{tableName}": {
+      "schema": { "$ref": "#/entities/ErpTableManifest" },
+      "description": "Per-table manifest document tracking checksum, row count, and chunk count."
+    },
+    "/erp_workspaces/{workspaceId}/tables/{tableName}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/ErpTableChunk" },
+      "description": "Chunked native map records (max 150 rows per chunk) for each ERP table."
+    }
+  }
+}

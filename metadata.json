@@ -1,0 +1,6 @@
+{
+  "name": "Hussain Enterprise ERP",
+  "description": "Complete solar distribution, quotation, inventory, accounting, CRM, PM Surya Ghar, and multi-branch business ERP for Hussain Enterprise, Jalukbari & Nagaon, Assam.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
