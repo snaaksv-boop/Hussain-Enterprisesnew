@@ -7,14 +7,24 @@ import {
   Cloud,
   CloudUpload,
   CloudDownload,
-  LogOut,
   RefreshCw,
+  UserPlus,
+  Trash2,
+  Users,
 } from 'lucide-react';
 import type { AuthUser, BankAccount, Branch } from '../types';
 import { apiDownloadBlob, apiFetch } from '../lib/api';
 import { formatDateIN } from '../lib/format';
+import {
+  createEmployeeAccount,
+  listCloudAdminUsers,
+  revokeEmployeeAccess,
+  type CloudAdminRecord,
+} from '../lib/adminUsers';
 import { useFirebaseSync } from '../components/FirebaseSyncProvider';
 import { Button, Card, Field, SectionTitle, inputCls } from '../components/ui';
+
+type SettingsTab = 'company' | 'users' | 'cloud' | 'recycle' | 'audit' | 'backup';
 
 interface Props {
   user: AuthUser;
@@ -22,12 +32,14 @@ interface Props {
   branches: Branch[];
   banks: BankAccount[];
   logoUrl: string | null;
-  initialTab?: 'company' | 'cloud' | 'recycle' | 'audit' | 'backup';
+  initialTab?: SettingsTab;
   onSettingsChanged: (next: Record<string, string>) => void;
   onBranchesChanged: () => void;
   onBanksChanged: () => void;
   toast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
+
+const OWNER_EMAIL = 'parbejmusharof3@gmail.com';
 
 function formatSyncTimestamp(iso: string | null | undefined): string {
   if (!iso) return 'Not synced yet';
@@ -51,12 +63,20 @@ export const SettingsPage: React.FC<Props> = ({
   onSettingsChanged,
   toast,
 }) => {
-  const [tab, setTab] = useState<'company' | 'cloud' | 'recycle' | 'audit' | 'backup'>(initialTab);
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<Record<string, string>>(settings);
   const [recycle, setRecycle] = useState<Array<{ entity: string; label: string; id: number; ref: string; deleted_at: string }>>([]);
   const [logs, setLogs] = useState<Array<{ id: number; user_name: string; module: string; action: string; entity_ref: string; summary: string; created_at: string }>>([]);
 
+  const [cloudUsers, setCloudUsers] = useState<CloudAdminRecord[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [empName, setEmpName] = useState('');
+  const [empEmail, setEmpEmail] = useState('');
+  const [empPassword, setEmpPassword] = useState('');
+  const [creatingEmp, setCreatingEmp] = useState(false);
+
   const fb = useFirebaseSync();
+  const isOwner = fb.fbUser?.email?.toLowerCase() === OWNER_EMAIL;
 
   useEffect(() => { setForm(settings); }, [settings]);
   useEffect(() => { setTab(initialTab); }, [initialTab]);
@@ -72,7 +92,23 @@ export const SettingsPage: React.FC<Props> = ({
     } catch { /* ignore if not permitted */ }
   }, []);
 
+  const loadCloudUsers = useCallback(async () => {
+    if (!fb.fbUser) return;
+    setUsersLoading(true);
+    try {
+      const rows = await listCloudAdminUsers();
+      setCloudUsers(rows);
+    } catch {
+      setCloudUsers([]);
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [fb.fbUser]);
+
   useEffect(() => { void loadAdmin(); }, [loadAdmin]);
+  useEffect(() => {
+    if (tab === 'users') void loadCloudUsers();
+  }, [tab, loadCloudUsers]);
 
   const saveSettings = async () => {
     try {
@@ -94,17 +130,63 @@ export const SettingsPage: React.FC<Props> = ({
     }
   };
 
+  const handleCreateEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) {
+      toast('error', 'Only the owner account can create employee accounts.');
+      return;
+    }
+    setCreatingEmp(true);
+    try {
+      const created = await createEmployeeAccount({
+        name: empName,
+        email: empEmail,
+        password: empPassword,
+      });
+      setEmpName('');
+      setEmpEmail('');
+      setEmpPassword('');
+      toast('success', `Account created for ${created.email}. Verification email sent.`);
+      await loadCloudUsers();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const msg =
+        code === 'auth/email-already-in-use'
+          ? 'This email already has a Firebase account.'
+          : code === 'auth/weak-password'
+            ? 'Password must be at least 8 characters.'
+            : code === 'auth/operation-not-allowed'
+              ? 'Enable Email/Password in Firebase Console → Authentication → Sign-in method.'
+              : (err as Error).message;
+      toast('error', msg);
+    } finally {
+      setCreatingEmp(false);
+    }
+  };
+
+  const handleRevoke = async (rec: CloudAdminRecord) => {
+    if (!isOwner) return;
+    try {
+      await revokeEmployeeAccess(rec.uid);
+      toast('success', `Access revoked for ${rec.email}.`);
+      await loadCloudUsers();
+    } catch (err) {
+      toast('error', (err as Error).message);
+    }
+  };
+
   const cloudUpdatedIso = fb.cloudMeta?.updatedAt?.toDate
     ? fb.cloudMeta.updatedAt.toDate().toISOString()
     : fb.localStatus?.last_cloud_sync_at;
 
   return (
     <div className="space-y-4">
-      <SectionTitle title="Settings & Admin" subtitle="Company profile, Firebase cloud persistence, document numbering, recycle bin, audit trail, and backups." />
+      <SectionTitle title="Settings & Admin" subtitle="Company profile, employee accounts, Firebase cloud sync, recycle bin, audit trail, and backups." />
 
       <div className="flex flex-wrap gap-1.5">
         {([
           ['company', 'Company & Numbering'],
+          ['users', 'Users & Access'],
           ['cloud', 'Firebase Cloud Sync'],
           ['recycle', `Recycle Bin (${recycle.length})`],
           ['audit', 'Audit Logs'],
@@ -145,6 +227,113 @@ export const SettingsPage: React.FC<Props> = ({
         </Card>
       )}
 
+      {tab === 'users' && (
+        <div className="space-y-4">
+          {isOwner && (
+            <Card className="p-5 space-y-4">
+              <div>
+                <h3 className="font-display text-sm font-bold flex items-center gap-2 text-slate-900 dark:text-white">
+                  <UserPlus className="h-4 w-4 text-[#2563EB]" />
+                  Create Employee Login Account
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Public signup is disabled. Only accounts created here by the owner can sign in to Hussain Enterprise ERP (after verifying their email link).
+                </p>
+              </div>
+              <form onSubmit={(e) => void handleCreateEmployee(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <Field label="Employee Name">
+                  <input
+                    required
+                    className={inputCls}
+                    placeholder="e.g. Rahul Das"
+                    value={empName}
+                    onChange={(e) => setEmpName(e.target.value)}
+                  />
+                </Field>
+                <Field label="Email Address">
+                  <input
+                    required
+                    type="email"
+                    className={inputCls}
+                    placeholder="employee@gmail.com"
+                    value={empEmail}
+                    onChange={(e) => setEmpEmail(e.target.value)}
+                  />
+                </Field>
+                <Field label="Temporary Password (min 8 chars)">
+                  <input
+                    required
+                    type="password"
+                    minLength={8}
+                    className={inputCls}
+                    placeholder="Strong password"
+                    value={empPassword}
+                    onChange={(e) => setEmpPassword(e.target.value)}
+                  />
+                </Field>
+                <div className="sm:col-span-3 flex justify-end">
+                  <Button variant="primary" type="submit" disabled={creatingEmp}>
+                    <UserPlus className="h-3.5 w-3.5" />
+                    {creatingEmp ? 'Creating Account...' : 'Create Employee Account'}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          )}
+
+          <Card className="overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#2563EB]" />
+                Authorized Accounts
+              </h3>
+              <Button variant="secondary" size="sm" onClick={() => void loadCloudUsers()} disabled={usersLoading}>
+                <RefreshCw className={`h-3 w-3 ${usersLoading ? 'animate-spin' : ''}`} /> Refresh
+              </Button>
+            </div>
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Name</th>
+                  <th className="px-4 py-2.5 text-left">Email</th>
+                  <th className="px-4 py-2.5 text-left">Role</th>
+                  {isOwner && <th className="px-4 py-2.5 text-right">Action</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                <tr>
+                  <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-white">Primary Owner</td>
+                  <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{OWNER_EMAIL}</td>
+                  <td className="px-4 py-2.5 font-semibold text-[#2563EB]">Owner</td>
+                  {isOwner && <td className="px-4 py-2.5 text-right text-slate-400">Protected</td>}
+                </tr>
+                {cloudUsers.map((u) => (
+                  <tr key={u.uid}>
+                    <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-white">{u.name}</td>
+                    <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{u.email}</td>
+                    <td className="px-4 py-2.5 text-slate-500 capitalize">{u.role}</td>
+                    {isOwner && (
+                      <td className="px-4 py-2.5 text-right">
+                        <Button variant="secondary" size="sm" onClick={() => void handleRevoke(u)}>
+                          <Trash2 className="h-3 w-3 text-red-600" /> Remove Access
+                        </Button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+                {cloudUsers.length === 0 && !usersLoading && (
+                  <tr>
+                    <td colSpan={isOwner ? 4 : 3} className="px-4 py-6 text-center text-slate-400">
+                      No additional employee accounts added yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </Card>
+        </div>
+      )}
+
       {tab === 'cloud' && (
         <div className="space-y-4">
           <Card className="p-5 space-y-5">
@@ -155,23 +344,14 @@ export const SettingsPage: React.FC<Props> = ({
                   Firebase Firestore Cloud Persistence
                 </h3>
                 <p className="text-xs text-slate-500 max-w-xl">
-                  Connect your Google account to automatically save all quotations, invoices, delivery challans, customers, inventory, accounts, solar projects, and settings in Firebase. Future app updates will keep your cloud data intact.
+                  All quotations, invoices, delivery challans, customers, inventory, accounts, solar projects, and settings persist automatically in Firebase Firestore across every update.
                 </p>
               </div>
-              {fb.fbUser ? (
-                <div className="flex items-center gap-2.5">
-                  <div className="text-right">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-white">{fb.fbUser.displayName || 'Connected Account'}</p>
-                    <p className="text-[11px] text-slate-500">{fb.fbUser.email}</p>
-                  </div>
-                  <Button variant="secondary" size="sm" onClick={() => void fb.disconnectGoogle()}>
-                    <LogOut className="h-3.5 w-3.5" /> Disconnect
-                  </Button>
+              {fb.fbUser && (
+                <div className="text-right">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white">{fb.fbUser.displayName || 'Signed In User'}</p>
+                  <p className="text-[11px] text-slate-500">{fb.fbUser.email}</p>
                 </div>
-              ) : (
-                <Button variant="primary" onClick={() => void fb.connectGoogle()}>
-                  <Cloud className="h-3.5 w-3.5" /> Connect Google Account
-                </Button>
               )}
             </div>
 
@@ -266,26 +446,7 @@ export const SettingsPage: React.FC<Props> = ({
                 </Button>
               </div>
             </div>
-
-            <p className="text-[11px] text-slate-500">
-              Security note: Only business ERP tables are synced to Firebase Firestore. User passwords, active login sessions, and binary uploads stay strictly on the server.
-            </p>
           </Card>
-
-          {fb.localStatus && (
-            <Card className="p-4">
-              <p className="text-xs font-bold text-slate-900 dark:text-white mb-2">
-                Pending local changes ({fb.localStatus.dirty_tables.length})
-              </p>
-              {fb.localStatus.dirty_tables.length === 0 ? (
-                <p className="text-xs text-slate-500">All ERP tables match the last Firebase snapshot.</p>
-              ) : (
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {fb.localStatus.dirty_tables.join(', ')}
-                </p>
-              )}
-            </Card>
-          )}
         </div>
       )}
 

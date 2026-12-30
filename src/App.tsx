@@ -1,17 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
-  updateProfile,
   type User,
 } from 'firebase/auth';
 import type { AuthUser, BankAccount, Branch, PageKey, ToastItem } from './types';
-import { auth, googleProvider } from './firebase';
+import { auth } from './firebase';
 import { apiFetch, apiFetchUploadDataUrl } from './lib/api';
 import {
   bindGoogleUserToErp,
@@ -85,7 +82,7 @@ export default function App() {
 
   const [user, setUser] = useState<AuthUser | null>(null);
   const [page, setPage] = useState<PageKey>('dashboard');
-  const [settingsTab, setSettingsTab] = useState<'company' | 'cloud' | 'recycle' | 'audit' | 'backup'>('company');
+  const [settingsTab, setSettingsTab] = useState<'company' | 'users' | 'cloud' | 'recycle' | 'audit' | 'backup'>('company');
   const [dataRefreshKey, setDataRefreshKey] = useState(0);
   const [editQuotationId, setEditQuotationId] = useState<number | null>(null);
   const [activeBranchId, setActiveBranchId] = useState<string>('all');
@@ -264,20 +261,6 @@ export default function App() {
     }
   }, [user, settings.logo_upload_id]);
 
-  const handleGoogleSignIn = async () => {
-    setBootError('');
-    setAuthInfo('');
-    setQuotaError(false);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setBootError(formatAuthError(err));
-      }
-    }
-  };
-
   const handleEmailSignIn = async (email: string, password: string) => {
     setBootError('');
     setAuthInfo('');
@@ -288,25 +271,6 @@ export default function App() {
         setNeedsEmailVerification(true);
         setAuthInfo('Please verify your email address before continuing.');
       }
-    } catch (err) {
-      setBootError(formatAuthError(err));
-    }
-  };
-
-  const handleEmailSignUp = async (name: string, email: string, password: string) => {
-    setBootError('');
-    setAuthInfo('');
-    setQuotaError(false);
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      if (name) {
-        try {
-          await updateProfile(cred.user, { displayName: name });
-        } catch { /* non-fatal */ }
-      }
-      await sendEmailVerification(cred.user);
-      setNeedsEmailVerification(true);
-      setAuthInfo(`Verification email sent to ${email}. Verify it to sign in.`);
     } catch (err) {
       setBootError(formatAuthError(err));
     }
@@ -393,9 +357,7 @@ export default function App() {
           needsEmailVerification={needsEmailVerification}
           quotaExceeded={quotaError}
           quotaHelpUrl={getQuotaHelpUrl()}
-          onSignInGoogle={() => void handleGoogleSignIn()}
           onSignInEmail={handleEmailSignIn}
-          onSignUpEmail={handleEmailSignUp}
           onResetPassword={handleResetPassword}
           onResendVerification={handleResendVerification}
           onCheckVerification={handleCheckVerification}
