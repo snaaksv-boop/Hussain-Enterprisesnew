@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil } from 'lucide-react';
 import type { AuthUser, Branch, Customer } from '../types';
 import { apiFetch } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { Button, Card, Field, SectionTitle, SlideOver, StatusText, inputCls } from '../components/ui';
+import { SearchableSelect, toCustomerOption } from '../components/SearchableSelect';
 
 interface Props {
   user: AuthUser;
@@ -36,6 +37,7 @@ export const PmSuryaGharPage: React.FC<Props> = ({ branchId, branches, toast }) 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<AppRow | null>(null);
   const [form, setForm] = useState({ branch_id: branches[0]?.id || 1, customer_id: 0, application_no: '', consumer_no: '', discom: 'APDCL', sanctioned_kw: 3, subsidy_amount: 78000, subsidy_status: 'Pending', installation_status: 'Pending', inspection_status: 'Pending', loan_status: 'Not Applied', payment_status: 'Pending', remarks: '' });
+  const customerOptions = useMemo(() => customers.map(toCustomerOption), [customers]);
 
   const load = useCallback(async () => {
     try {
@@ -100,7 +102,17 @@ export const PmSuryaGharPage: React.FC<Props> = ({ branchId, branches, toast }) 
 
       <SlideOver open={open} title={editing ? `Edit ${editing.application_no}` : 'New PM Surya Ghar Application'} onClose={() => setOpen(false)}>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Customer" required className="col-span-2"><select className={inputCls} value={form.customer_id} onChange={(e) => setForm({ ...form, customer_id: Number(e.target.value) })}>{customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          <Field label="Customer" required className="col-span-2">
+            <SearchableSelect
+              options={customerOptions}
+              value={form.customer_id ? String(form.customer_id) : ''}
+              onChange={(val) => setForm({ ...form, customer_id: val ? Number(val) : 0 })}
+              placeholder="Search & select customer..."
+              searchPlaceholder="Search name, phone, city, GSTIN..."
+              emptyText="No customers found"
+              allowClear
+            />
+          </Field>
           <Field label="Application No." required><input className={inputCls} value={form.application_no} onChange={(e) => setForm({ ...form, application_no: e.target.value })} /></Field>
           <Field label="Consumer No." required><input className={inputCls} value={form.consumer_no} onChange={(e) => setForm({ ...form, consumer_no: e.target.value })} /></Field>
           <Field label="DISCOM"><input className={inputCls} value={form.discom} onChange={(e) => setForm({ ...form, discom: e.target.value })} /></Field>

@@ -4,6 +4,7 @@ import type { AuthUser, BankAccount, Branch, Product, Supplier } from '../types'
 import { apiFetch } from '../lib/api';
 import { formatDateIN, formatINR, todayISO } from '../lib/format';
 import { Button, Card, EmptyState, Field, Modal, SectionTitle, SlideOver, StatusText, inputCls } from '../components/ui';
+import { SearchableSelect, toProductOption, toSupplierOption } from '../components/SearchableSelect';
 
 interface Props {
   user: AuthUser;
@@ -265,9 +266,14 @@ export const PurchasesPage: React.FC<Props> = ({ branchId, branches, banks, toas
               </select>
             </Field>
             <Field label="Supplier" required>
-              <select className={inputCls} value={supplierId} onChange={(e) => setSupplierId(Number(e.target.value))}>
-                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              <SearchableSelect
+                options={suppliers.map(toSupplierOption)}
+                value={supplierId ? String(supplierId) : ''}
+                onChange={(val) => setSupplierId(val ? Number(val) : 0)}
+                placeholder="Search & select supplier..."
+                searchPlaceholder="Search supplier, phone, GSTIN..."
+                emptyText="No suppliers found"
+              />
             </Field>
             <Field label="Branch">
               <select className={inputCls} value={formBranchId} onChange={(e) => setFormBranchId(Number(e.target.value))}>
@@ -290,16 +296,26 @@ export const PurchasesPage: React.FC<Props> = ({ branchId, branches, banks, toas
           </Button>
           {items.map((it, idx) => (
             <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-              <select
-                className={`${inputCls} col-span-5`}
-                value={it.product_id || ''}
-                onChange={(e) => {
-                  const p = products.find((x) => x.id === Number(e.target.value));
-                  setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, product_id: p?.id || null, title: p?.name || '', rate: p?.purchase_rate || 0, gst_rate: p?.gst_rate || 5 } : r)));
-                }}
-              >
-                {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
+              <div className="col-span-5">
+                <SearchableSelect
+                  options={products.map((p) => toProductOption(p, 'purchase_rate'))}
+                  value={it.product_id ? String(it.product_id) : ''}
+                  onChange={(val) => {
+                    const p = products.find((x) => x.id === Number(val));
+                    setItems((prev) =>
+                      prev.map((r, i) =>
+                        i === idx
+                          ? { ...r, product_id: p?.id || null, title: p?.name || '', hsn_code: p?.hsn_code || '', rate: p?.purchase_rate || 0, gst_rate: p?.gst_rate || 5 }
+                          : r,
+                      ),
+                    );
+                  }}
+                  placeholder="Search product..."
+                  searchPlaceholder="Search name, brand, model, SKU..."
+                  emptyText="No products found"
+                  minDropdownWidth={300}
+                />
+              </div>
               <input type="number" className={`${inputCls} col-span-2`} value={it.qty} onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: Number(e.target.value) } : r)))} />
               <input type="number" className={`${inputCls} col-span-2`} value={it.rate} onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, rate: Number(e.target.value) } : r)))} />
               <input type="number" className={`${inputCls} col-span-2`} value={it.gst_rate} onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, gst_rate: Number(e.target.value) } : r)))} />

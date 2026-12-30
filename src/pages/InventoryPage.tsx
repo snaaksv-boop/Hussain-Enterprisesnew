@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, ArrowLeftRight, Search, Pencil } from 'lucide-react';
 import type { AuthUser, Branch, Product } from '../types';
 import { apiFetch } from '../lib/api';
 import { formatDateIN, formatINR } from '../lib/format';
 import { Button, Card, Field, Modal, SectionTitle, SlideOver, inputCls } from '../components/ui';
+import { SearchableSelect, toProductOption } from '../components/SearchableSelect';
 
 interface Props {
   user: AuthUser;
@@ -20,6 +21,7 @@ const CATEGORIES = [
 export const InventoryPage: React.FC<Props> = ({ branchId, branches, toast }) => {
   const [tab, setTab] = useState<'products' | 'movements'>('products');
   const [products, setProducts] = useState<Product[]>([]);
+  const productOptions = useMemo(() => products.map((p) => toProductOption(p, 'retail_rate')), [products]);
   const [movements, setMovements] = useState<Array<{ id: number; created_at: string; product_name: string; branch_name: string; movement_type: string; qty: number; ref_no: string; notes: string }>>([]);
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
@@ -225,7 +227,16 @@ export const InventoryPage: React.FC<Props> = ({ branchId, branches, toast }) =>
 
       <Modal open={moveOpen} title="Stock Movement / Transfer" onClose={() => setMoveOpen(false)}>
         <div className="space-y-3">
-          <Field label="Product"><select className={inputCls} value={moveProdId} onChange={(e) => setMoveProdId(Number(e.target.value))}>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+          <Field label="Product">
+            <SearchableSelect
+              options={productOptions}
+              value={moveProdId ? String(moveProdId) : ''}
+              onChange={(val) => setMoveProdId(val ? Number(val) : 0)}
+              placeholder="Search & select product..."
+              searchPlaceholder="Search name, brand, model, SKU..."
+              emptyText="No products found"
+            />
+          </Field>
           <Field label="Movement Type">
             <select className={inputCls} value={moveType} onChange={(e) => setMoveType(e.target.value)}>
               <option value="in">Stock In</option>

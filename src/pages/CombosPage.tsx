@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Copy, RefreshCw, Trash2, Save } from 'lucide-react';
-import type { AuthUser, ChildLineItem, ComboTemplate } from '../types';
+import type { AuthUser, ChildLineItem, ComboTemplate, Product } from '../types';
 import { apiFetch } from '../lib/api';
 import { formatINR } from '../lib/format';
 import { Button, Card, ConfirmModal, Field, SectionTitle, SlideOver, inputCls } from '../components/ui';
+import { SearchableSelect, toProductOption } from '../components/SearchableSelect';
 
 interface Props {
   user: AuthUser;
@@ -12,6 +13,7 @@ interface Props {
 
 export const CombosPage: React.FC<Props> = ({ toast }) => {
   const [combos, setCombos] = useState<ComboTemplate[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<ComboTemplate | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -25,11 +27,17 @@ export const CombosPage: React.FC<Props> = ({ toast }) => {
   const [gstRate, setGstRate] = useState(5);
   const [items, setItems] = useState<ChildLineItem[]>([]);
 
+  const productOptions = useMemo(() => products.map((p) => toProductOption(p, 'retail_rate')), [products]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch<{ combos: ComboTemplate[] }>('/api/combos');
+      const [res, pRes] = await Promise.all([
+        apiFetch<{ combos: ComboTemplate[] }>('/api/combos'),
+        apiFetch<{ products: Product[] }>('/api/catalog/products'),
+      ]);
       setCombos(res.combos || []);
+      setProducts(pRes.products || []);
     } catch (err) {
       toast('error', (err as Error).message);
     } finally {
@@ -38,6 +46,48 @@ export const CombosPage: React.FC<Props> = ({ toast }) => {
   }, [toast]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const addProductComponent = (productId: string) => {
+    const p = products.find((x) => String(x.id) === productId);
+    if (!p) return;
+    setItems((prev) => [
+      ...prev,
+      {
+        product_id: p.id,
+        item_name: p.name,
+        brand: p.brand || '',
+        model: p.model || '',
+        hsn_code: p.hsn_code || '85414300',
+        qty: 1,
+        unit: p.unit || 'Nos',
+        rate: p.retail_rate || 0,
+        discount_pct: 0,
+        gst_rate: p.gst_rate ?? gstRate,
+      },
+    ]);
+  };
+
+  const replaceComponentWithProduct = (idx: number, productId: string) => {
+    const p = products.find((x) => String(x.id) === productId);
+    if (!p) return;
+    setItems((prev) =>
+      prev.map((r, i) =>
+        i === idx
+          ? {
+              ...r,
+              product_id: p.id,
+              item_name: p.name,
+              brand: p.brand || '',
+              model: p.model || '',
+              hsn_code: p.hsn_code || '85414300',
+              unit: p.unit || 'Nos',
+              rate: p.retail_rate || 0,
+              gst_rate: p.gst_rate ?? gstRate,
+            }
+          : r,
+      ),
+    );
+  };
 
   const openNew = () => {
     setEditing(null);
@@ -198,25 +248,54 @@ export const CombosPage: React.FC<Props> = ({ toast }) => {
             <input className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} />
           </Field>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-800 dark:text-slate-100">Combo Components ({items.length})</span>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setItems((prev) => [...prev, { item_name: '', hsn_code: '85414300', qty: 1, unit: 'Nos', rate: 0, discount_pct: 0, gst_rate: gstRate }])}
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Component
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="w-56 sm:w-64">
+                  <SearchableSelect
+                    options={productOptions}
+                    value=""
+                    onChange={addProductComponent}
+                    placeholder="Search & add product..."
+                    searchPlaceholder="Search name, brand, model, SKU..."
+                    emptyText="No products found"
+                    compact
+                    resetOnSelect
+                    minDropdownWidth={300}
+                  />
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setItems((prev) => [...prev, { item_name: '', hsn_code: '85414300', qty: 1, unit: 'Nos', rate: 0, discount_pct: 0, gst_rate: gstRate }])}
+                >
+                  <Plus className="h-3.5 w-3.5" /> Blank Row
+                </Button>
+              </div>
             </div>
             {items.map((it, idx) => (
               <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                <input
-                  className={`${inputCls} col-span-5 py-1.5`}
-                  placeholder="Component name"
-                  value={it.item_name}
-                  onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, item_name: e.target.value } : r)))}
-                />
+                <div className="col-span-5 flex items-center gap-1 min-w-0">
+                  <SearchableSelect
+                    options={productOptions}
+                    value={it.product_id ? String(it.product_id) : ''}
+                    onChange={(pid) => replaceComponentWithProduct(idx, pid)}
+                    searchPlaceholder="Search product to replace..."
+                    emptyText="No products found"
+                    compact
+                    triggerIconOnly
+                    triggerTitle="Search & select catalog product"
+                    minDropdownWidth={300}
+                    className="shrink-0"
+                  />
+                  <input
+                    className={`${inputCls} py-1.5 min-w-0`}
+                    placeholder="Component name"
+                    value={it.item_name}
+                    onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, item_name: e.target.value } : r)))}
+                  />
+                </div>
                 <input
                   className={`${inputCls} col-span-2 py-1.5`}
                   placeholder="HSN"

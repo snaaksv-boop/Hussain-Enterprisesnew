@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Plus, Trash2, Layers, Package, Save, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 import type { AuthUser, BankAccount, Branch, ChildLineItem, ComboTemplate, Customer, DocLineItem, Product, Quotation } from '../types';
 import { apiFetch } from '../lib/api';
 import { calcDocumentTotals, formatINR, todayISO } from '../lib/format';
 import { Button, Card, Field, inputCls } from '../components/ui';
+import { SearchableSelect, toComboOption, toCustomerOption, toProductOption } from '../components/SearchableSelect';
 
 interface Props {
   user: AuthUser;
@@ -98,6 +99,10 @@ export const QuotationBuilder: React.FC<Props> = ({
       setItems(q.items || []);
     }).catch((err) => toast('error', (err as Error).message));
   }, [editId, toast]);
+
+  const customerOptions = useMemo(() => customers.map(toCustomerOption), [customers]);
+  const productOptions = useMemo(() => products.map((p) => toProductOption(p, 'retail_rate')), [products]);
+  const comboOptions = useMemo(() => combos.map(toComboOption), [combos]);
 
   const calc = calcDocumentTotals({
     items,
@@ -229,6 +234,51 @@ export const QuotationBuilder: React.FC<Props> = ({
     );
   };
 
+  const addChildProduct = (idx: number, productId: string) => {
+    const p = products.find((x) => String(x.id) === productId);
+    if (!p) return;
+    setItems((prev) =>
+      prev.map((it, i) =>
+        i !== idx
+          ? it
+          : {
+              ...it,
+              is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
+              child_items: [
+                ...(it.child_items || []),
+                {
+                  product_id: p.id,
+                  item_name: p.name,
+                  brand: p.brand || '',
+                  model: p.model || '',
+                  hsn_code: p.hsn_code || '85414300',
+                  qty: 1,
+                  unit: p.unit || 'Nos',
+                  rate: p.retail_rate || 0,
+                  discount_pct: 0,
+                  gst_rate: p.gst_rate ?? it.gst_rate,
+                },
+              ],
+            },
+      ),
+    );
+  };
+
+  const replaceChildWithProduct = (idx: number, cidx: number, productId: string) => {
+    const p = products.find((x) => String(x.id) === productId);
+    if (!p) return;
+    updateChild(idx, cidx, {
+      product_id: p.id,
+      item_name: p.name,
+      brand: p.brand || '',
+      model: p.model || '',
+      hsn_code: p.hsn_code || '85414300',
+      unit: p.unit || 'Nos',
+      rate: p.retail_rate || 0,
+      gst_rate: p.gst_rate ?? 5,
+    });
+  };
+
   const removeChildRow = (idx: number, cidx: number) => {
     setItems((prev) =>
       prev.map((it, i) =>
@@ -350,12 +400,16 @@ export const QuotationBuilder: React.FC<Props> = ({
       {/* Header Fields */}
       <Card className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <Field label="Customer" required>
-          <select className={inputCls} value={customerId} onChange={(e) => setCustomerId(Number(e.target.value))}>
-            <option value={0}>Select customer...</option>
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>{c.name}{c.city ? ` (${c.city})` : ''}</option>
-            ))}
-          </select>
+          <SearchableSelect
+            options={customerOptions}
+            value={customerId ? String(customerId) : ''}
+            onChange={(val) => setCustomerId(val ? Number(val) : 0)}
+            placeholder="Search & select customer..."
+            searchPlaceholder="Search name, phone, city, GSTIN..."
+            emptyText="No customers found"
+            allowClear
+            minDropdownWidth={300}
+          />
         </Field>
         <Field label="Branch">
           <select className={inputCls} value={branchId} onChange={(e) => setBranchId(Number(e.target.value))}>
@@ -392,13 +446,19 @@ export const QuotationBuilder: React.FC<Props> = ({
 
       {/* Add Item Toolbar */}
       <Card className="p-3.5 flex flex-wrap items-center gap-2.5">
-        <div className="flex items-center gap-1.5">
-          <select className={`${inputCls} w-52`} value={pickProductId} onChange={(e) => setPickProductId(e.target.value)}>
-            <option value="">Select Normal Product...</option>
-            {products.map((p) => (
-              <option key={p.id} value={String(p.id)}>{p.name} ({formatINR(p.retail_rate, false)})</option>
-            ))}
-          </select>
+        <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+          <div className="w-60 sm:w-64">
+            <SearchableSelect
+              options={productOptions}
+              value={pickProductId}
+              onChange={setPickProductId}
+              placeholder="Search Normal Product..."
+              searchPlaceholder="Search name, brand, model, SKU, HSN..."
+              emptyText="No products found"
+              allowClear
+              minDropdownWidth={320}
+            />
+          </div>
           <Button variant="secondary" size="sm" onClick={addNormalProduct}>
             <Plus className="h-3.5 w-3.5" /> Normal Item
           </Button>
@@ -408,13 +468,19 @@ export const QuotationBuilder: React.FC<Props> = ({
           <Package className="h-3.5 w-3.5" /> Add Bundle
         </Button>
 
-        <div className="flex items-center gap-1.5 ml-auto">
-          <select className={`${inputCls} w-56`} value={pickComboId} onChange={(e) => setPickComboId(e.target.value)}>
-            <option value="">Choose Solar Combo...</option>
-            {combos.map((cb) => (
-              <option key={cb.id} value={String(cb.id)}>{cb.name} ({formatINR(cb.selling_price, false)})</option>
-            ))}
-          </select>
+        <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap sm:ml-auto">
+          <div className="w-60 sm:w-64">
+            <SearchableSelect
+              options={comboOptions}
+              value={pickComboId}
+              onChange={setPickComboId}
+              placeholder="Search Solar Combo..."
+              searchPlaceholder="Search combo, kW, category..."
+              emptyText="No combos found"
+              allowClear
+              minDropdownWidth={320}
+            />
+          </div>
           <Button variant="primary" size="sm" onClick={addCombo} disabled={!pickComboId}>
             <Layers className="h-3.5 w-3.5" /> Insert Combo
           </Button>
@@ -513,24 +579,53 @@ export const QuotationBuilder: React.FC<Props> = ({
               </div>
 
               {isKit && isOpen && (
-                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                       Included Components ({(it.child_items || []).length})
                     </span>
-                    <Button variant="secondary" size="sm" onClick={() => addChildRow(idx)}>
-                      <Plus className="h-3 w-3" /> Add Component
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="w-56 sm:w-64">
+                        <SearchableSelect
+                          options={productOptions}
+                          value=""
+                          onChange={(pid) => addChildProduct(idx, pid)}
+                          placeholder="Search & add product to kit..."
+                          searchPlaceholder="Search name, brand, model, SKU..."
+                          emptyText="No products found"
+                          compact
+                          resetOnSelect
+                          minDropdownWidth={320}
+                        />
+                      </div>
+                      <Button variant="secondary" size="sm" onClick={() => addChildRow(idx)}>
+                        <Plus className="h-3 w-3" /> Blank Row
+                      </Button>
+                    </div>
                   </div>
                   <div className="space-y-1.5">
                     {(it.child_items || []).map((ch, cidx) => (
                       <div key={cidx} className="grid grid-cols-12 gap-1.5 items-center">
-                        <input
-                          className={`${inputCls} col-span-5 py-1.5`}
-                          placeholder="Component name"
-                          value={ch.item_name}
-                          onChange={(e) => updateChild(idx, cidx, { item_name: e.target.value })}
-                        />
+                        <div className="col-span-5 flex items-center gap-1 min-w-0">
+                          <SearchableSelect
+                            options={productOptions}
+                            value={ch.product_id ? String(ch.product_id) : ''}
+                            onChange={(pid) => replaceChildWithProduct(idx, cidx, pid)}
+                            searchPlaceholder="Search product to replace..."
+                            emptyText="No products found"
+                            compact
+                            triggerIconOnly
+                            triggerTitle="Search & select catalog product"
+                            minDropdownWidth={320}
+                            className="shrink-0"
+                          />
+                          <input
+                            className={`${inputCls} py-1.5 min-w-0`}
+                            placeholder="Component name"
+                            value={ch.item_name}
+                            onChange={(e) => updateChild(idx, cidx, { item_name: e.target.value })}
+                          />
+                        </div>
                         <input
                           className={`${inputCls} col-span-2 py-1.5`}
                           placeholder="HSN"

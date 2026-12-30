@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil } from 'lucide-react';
 import type { AuthUser, Branch, Customer } from '../types';
 import { apiFetch } from '../lib/api';
 import { formatDateIN, formatINR } from '../lib/format';
 import { Button, Card, Field, SectionTitle, SlideOver, StatusText, inputCls } from '../components/ui';
+import { SearchableSelect, toCustomerOption } from '../components/SearchableSelect';
 
 interface Props {
   user: AuthUser;
@@ -38,6 +39,7 @@ export const SolarProjectsPage: React.FC<Props> = ({ branchId, branches, toast }
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<ProjectRow | null>(null);
   const [form, setForm] = useState({ branch_id: branches[0]?.id || 1, customer_id: 0, capacity_kw: 3, system_type: 'On-Grid', panel_brand: 'Adani', inverter_brand: 'Visiontek', survey_date: '', install_start_date: '', team_lead: '', status: 'Lead', contract_value: 0, paid_amount: 0, warranty_end_date: '', notes: '' });
+  const customerOptions = useMemo(() => customers.map(toCustomerOption), [customers]);
 
   const load = useCallback(async () => {
     try {
@@ -101,7 +103,17 @@ export const SolarProjectsPage: React.FC<Props> = ({ branchId, branches, toast }
 
       <SlideOver open={open} title={editing ? `Edit ${editing.project_code}` : 'New Solar Project'} onClose={() => setOpen(false)}>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Customer" required className="col-span-2"><select className={inputCls} value={form.customer_id} onChange={(e) => setForm({ ...form, customer_id: Number(e.target.value) })}>{customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          <Field label="Customer" required className="col-span-2">
+            <SearchableSelect
+              options={customerOptions}
+              value={form.customer_id ? String(form.customer_id) : ''}
+              onChange={(val) => setForm({ ...form, customer_id: val ? Number(val) : 0 })}
+              placeholder="Search & select customer..."
+              searchPlaceholder="Search name, phone, city, GSTIN..."
+              emptyText="No customers found"
+              allowClear
+            />
+          </Field>
           <Field label="Capacity (kW)"><input type="number" step="0.5" className={inputCls} value={form.capacity_kw} onChange={(e) => setForm({ ...form, capacity_kw: Number(e.target.value) })} /></Field>
           <Field label="System Type"><select className={inputCls} value={form.system_type} onChange={(e) => setForm({ ...form, system_type: e.target.value })}>{['On-Grid', 'Off-Grid', 'Hybrid'].map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
           <Field label="Panel Brand"><input className={inputCls} value={form.panel_brand} onChange={(e) => setForm({ ...form, panel_brand: e.target.value })} /></Field>
