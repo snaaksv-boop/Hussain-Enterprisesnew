@@ -6,18 +6,12 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
+import { signInWithPopup, signOut, type User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db, FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID, googleProvider } from '../firebase';
 import { onApiMutation } from '../lib/api';
 import {
   fetchLocalSyncStatus,
-  getCloudWorkspaceMeta,
   pushToFirebase,
   restoreFromFirebase,
   WORKSPACE_ID,
@@ -61,20 +55,22 @@ export function useFirebaseSync(): FirebaseSyncContextValue {
 }
 
 interface ProviderProps {
-  erpAuthenticated: boolean;
+  fbUser: User | null;
+  authReady: boolean;
+  erpReady: boolean;
   onDataRestored: () => void;
   toast: (type: 'success' | 'error' | 'info', msg: string) => void;
   children: React.ReactNode;
 }
 
 export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
-  erpAuthenticated,
+  fbUser,
+  authReady,
+  erpReady,
   onDataRestored,
   toast,
   children,
 }) => {
-  const [authReady, setAuthReady] = useState(false);
-  const [fbUser, setFbUser] = useState<User | null>(null);
   const [cloudMeta, setCloudMeta] = useState<CloudWorkspaceMeta | null>(null);
   const [localStatus, setLocalStatus] = useState<LocalSyncStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -99,8 +95,8 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
   }, []);
 
   const syncingRef = useRef(false);
+  const pendingFlushRef = useRef(false);
   const debounceTimerRef = useRef<number | null>(null);
-  const autoCheckedKeyRef = useRef<string | null>(null);
 
   const handleSyncError = useCallback(
     (err: unknown, silent = false) => {
@@ -119,50 +115,34 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
     [toast],
   );
 
-  // Track Firebase Auth readiness
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setFbUser(u);
-      setAuthReady(true);
-      if (!u) {
-        setCloudMeta(null);
-        autoCheckedKeyRef.current = null;
-      }
-    });
-    return unsub;
-  }, []);
-
   const refreshStatus = useCallback(async () => {
-    if (!erpAuthenticated) return;
+    if (!erpReady) return;
     try {
       const st = await fetchLocalSyncStatus();
       setLocalStatus(st);
     } catch { /* ignore */ }
-  }, [erpAuthenticated]);
+  }, [erpReady]);
 
   useEffect(() => {
-    if (erpAuthenticated) {
+    if (erpReady) {
       void refreshStatus();
     } else {
       setLocalStatus(null);
+      setCloudMeta(null);
     }
-  }, [erpAuthenticated, refreshStatus]);
+  }, [erpReady, refreshStatus]);
 
-  // Single lightweight listener on workspace metadata doc (gated on auth + ERP login)
+  // Single lightweight listener on workspace metadata doc
   const fbUid = fbUser?.uid ?? null;
   const fbVerified = fbUser?.emailVerified ?? false;
   useEffect(() => {
-    if (!authReady || !fbUid || !fbVerified || !erpAuthenticated) return;
+    if (!authReady || !fbUid || !fbVerified || !erpReady) return;
     const wsPath = `erp_workspaces/${WORKSPACE_ID}`;
     const wsRef = doc(db, 'erp_workspaces', WORKSPACE_ID);
     const unsub = onSnapshot(
       wsRef,
       (snap) => {
-        if (snap.exists()) {
-          setCloudMeta(snap.data() as CloudWorkspaceMeta);
-        } else {
-          setCloudMeta(null);
-        }
+        setCloudMeta(snap.exists() ? (snap.data() as CloudWorkspaceMeta) : null);
       },
       (err) => {
         try {
@@ -173,12 +153,43 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
       },
     );
     return unsub;
-  }, [authReady, fbUid, fbVerified, erpAuthenticated, handleSyncError]);
+  }, [authReady, fbUid, fbVerified, erpReady, handleSyncError]);
+
+  const flushDirtyNow = useCallback(
+    async (silent = true) => {
+      const activeUser = auth.currentUser;
+      if (!activeUser || !activeUser.emailVerified || !erpReady) return;
+      if (syncingRef.current) {
+        pendingFlushRef.current = true;
+        return;
+      }
+      syncingRef.current = true;
+      setSyncing(true);
+      setProgress('Saving to Firebase...');
+      try {
+        await pushToFirebase({ user: activeUser, onlyDirty: true });
+        await refreshStatus();
+        setLastError(null);
+        setQuotaExceeded(false);
+      } catch (err) {
+        handleSyncError(err, silent);
+      } finally {
+        syncingRef.current = false;
+        setSyncing(false);
+        setProgress('');
+        if (pendingFlushRef.current) {
+          pendingFlushRef.current = false;
+          void flushDirtyNow(true);
+        }
+      }
+    },
+    [erpReady, handleSyncError, refreshStatus],
+  );
 
   const syncNow = useCallback(
     async (fullSync = false) => {
       if (!fbUser) {
-        toast('info', 'Please connect your Google account first.');
+        toast('info', 'Please sign in with Google first.');
         return;
       }
       if (syncingRef.current) return;
@@ -195,7 +206,7 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
         if (res.syncedTables === 0) {
           toast('info', 'Already up to date with Firebase Cloud.');
         } else {
-          toast('success', `Synced ${res.syncedTables} table(s) (${res.totalRecords} records) to Firebase.`);
+          toast('success', `Saved ${res.syncedTables} table(s) (${res.totalRecords} records) to Firebase.`);
         }
       } catch (err) {
         handleSyncError(err);
@@ -210,7 +221,7 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
 
   const restoreNow = useCallback(async () => {
     if (!fbUser) {
-      toast('info', 'Please connect your Google account first.');
+      toast('info', 'Please sign in with Google first.');
       return;
     }
     if (syncingRef.current) return;
@@ -235,105 +246,43 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
     }
   }, [fbUser, handleSyncError, onDataRestored, refreshStatus, toast]);
 
-  // Smart auto-reconcile once per session when Google account + ERP login are both active:
-  // - If cloud is newer or local DB is fresh (data_version === 0), restore saved cloud data automatically.
-  // - If cloud is empty, push current ERP data once so nothing is lost on future updates.
-  // - If local has newer unsynced mutations, push only the dirty tables.
+  // Debounced auto-sync on every ERP mutation (zero polling, zero keystroke writes)
   useEffect(() => {
-    if (!authReady || !fbUser || !fbUser.emailVerified || !erpAuthenticated) return;
-    const key = `${fbUser.uid}:ready`;
-    if (autoCheckedKeyRef.current === key) return;
-    autoCheckedKeyRef.current = key;
-
-    void (async () => {
-      if (syncingRef.current) return;
-      syncingRef.current = true;
-      setSyncing(true);
-      setLastError(null);
-      try {
-        setProgress('Checking cloud backup...');
-        const [localSt, meta] = await Promise.all([
-          fetchLocalSyncStatus(),
-          getCloudWorkspaceMeta(),
-        ]);
-        setLocalStatus(localSt);
-        setCloudMeta(meta);
-
-        if (!meta) {
-          const pushRes = await pushToFirebase({
-            user: fbUser,
-            onlyDirty: false,
-            onProgress: setProgress,
-          });
-          await refreshStatus();
-          toast('success', `Initial backup saved to Firebase (${pushRes.totalRecords} records).`);
-        } else {
-          const localFresh = !localSt.last_cloud_sync_at || localSt.data_version === 0;
-          if (meta.dataVersion > localSt.synced_data_version && (localFresh || localSt.data_version <= meta.dataVersion)) {
-            const restRes = await restoreFromFirebase({ onProgress: setProgress });
-            if (restRes.restored) {
-              await refreshStatus();
-              onDataRestored();
-              toast('success', `Loaded ${restRes.restoredRows} saved records from Firebase Cloud.`);
-            }
-          } else if (localSt.has_unsynced_changes && autoSync) {
-            await pushToFirebase({
-              user: fbUser,
-              onlyDirty: true,
-              onProgress: setProgress,
-            });
-            await refreshStatus();
-          }
-        }
-      } catch (err) {
-        handleSyncError(err, true);
-      } finally {
-        syncingRef.current = false;
-        setSyncing(false);
-        setProgress('');
-      }
-    })();
-  }, [authReady, fbUser, erpAuthenticated, autoSync, handleSyncError, onDataRestored, refreshStatus, toast]);
-
-  // Debounced auto-sync whenever the user creates/updates/deletes ERP records
-  useEffect(() => {
-    if (!erpAuthenticated || !fbUser || !fbUser.emailVerified || !autoSync) return;
+    if (!erpReady || !fbUser || !fbUser.emailVerified || !autoSync) return;
     const unsub = onApiMutation(() => {
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
       }
       debounceTimerRef.current = window.setTimeout(() => {
-        if (syncingRef.current || !auth.currentUser) return;
-        syncingRef.current = true;
-        setSyncing(true);
-        setProgress('Auto-syncing changes...');
-        void pushToFirebase({
-          user: auth.currentUser,
-          onlyDirty: true,
-        })
-          .then(() => refreshStatus())
-          .catch((err) => handleSyncError(err, true))
-          .finally(() => {
-            syncingRef.current = false;
-            setSyncing(false);
-            setProgress('');
-          });
-      }, 2500);
+        void flushDirtyNow(true);
+      }, 1500);
     });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (debounceTimerRef.current) {
+          window.clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = null;
+        }
+        void flushDirtyNow(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
       }
     };
-  }, [erpAuthenticated, fbUser, autoSync, handleSyncError, refreshStatus]);
+  }, [erpReady, fbUser, autoSync, flushDirtyNow]);
 
   const connectGoogle = useCallback(async () => {
     setLastError(null);
     setQuotaExceeded(false);
     try {
       await signInWithPopup(auth, googleProvider);
-      toast('success', 'Connected to Firebase with Google.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('popup-closed-by-user')) {
@@ -348,9 +297,9 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
       await signOut(auth);
       setCloudMeta(null);
       setLastError(null);
-      toast('info', 'Disconnected from Firebase Google account.');
+      toast('info', 'Signed out.');
     } catch (err) {
-      toast('error', err instanceof Error ? err.message : 'Failed to disconnect.');
+      toast('error', err instanceof Error ? err.message : 'Failed to sign out.');
     }
   }, [toast]);
 

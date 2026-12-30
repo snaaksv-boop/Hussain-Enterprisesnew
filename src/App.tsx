@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import type { AuthUser, BankAccount, Branch, PageKey, ToastItem } from './types';
-import { apiFetch, apiFetchUploadDataUrl, setAuthToken, setUnauthorizedHandler } from './lib/api';
+import { auth, googleProvider } from './firebase';
+import { apiFetch, apiFetchUploadDataUrl } from './lib/api';
+import {
+  bindGoogleUserToErp,
+  clearErpUser,
+  ensureEngineBooted,
+  seedDefaultErpData,
+  wipeAndResetEngine,
+} from './engine/localDispatcher';
+import { pushToFirebase, restoreFromFirebase } from './lib/firebaseSync';
+import { getQuotaHelpUrl, isQuotaExceededError } from './lib/firestoreErrors';
 import { AuthScreen } from './components/AuthScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirebaseSyncProvider } from './components/FirebaseSyncProvider';
@@ -25,21 +36,15 @@ import { HrStaffPage } from './pages/HrStaffPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-interface AuthStatus {
-  setup_required: boolean;
-  env_passcode_active: boolean;
-  company_name: string;
-  company_gstin: string;
-  suggested_admin_name: string;
-  suggested_admin_email: string;
-  branches: Array<{ id: number; name: string; city: string; code: string }>;
-}
-
 export default function App() {
-  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [statusError, setStatusError] = useState('');
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [fbUser, setFbUser] = useState<User | null>(null);
+  const [booting, setBooting] = useState(false);
+  const [bootMessage, setBootMessage] = useState('');
+  const [bootError, setBootError] = useState('');
+  const [quotaError, setQuotaError] = useState(false);
 
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [page, setPage] = useState<PageKey>('dashboard');
   const [settingsTab, setSettingsTab] = useState<'company' | 'cloud' | 'recycle' | 'audit' | 'backup'>('company');
   const [dataRefreshKey, setDataRefreshKey] = useState(0);
@@ -49,7 +54,7 @@ export default function App() {
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [branches, setBranches] = useState<Branch[]>([]);
   const [banks, setBanks] = useState<BankAccount[]>([]);
-  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [logoUrl, setLogoUrl] = useState<string | null>('/assets/he-logo.jpg');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [dark, setDark] = useState<boolean>(() => {
@@ -79,25 +84,6 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const loadAuthStatus = useCallback(async () => {
-    setStatusError('');
-    try {
-      const res = await apiFetch<AuthStatus>('/api/auth/status');
-      setAuthStatus(res);
-    } catch (err) {
-      setStatusError((err as Error).message || 'Unable to connect to the ERP server.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadAuthStatus();
-    setUnauthorizedHandler(() => {
-      setUser(null);
-      setAuthToken(null);
-      void loadAuthStatus();
-    });
-  }, [loadAuthStatus]);
-
   const refreshBranches = useCallback(async () => {
     try {
       const res = await apiFetch<{ branches: Branch[] }>('/api/branches');
@@ -119,18 +105,109 @@ export default function App() {
     } catch { /* ignore */ }
   }, []);
 
-  const handleAuthenticated = useCallback((authUser: AuthUser) => {
-    setUser(authUser);
-    const canSeeAll = authUser.is_super_admin || authUser.role_name === 'Admin' || authUser.role_name === 'Accountant' || authUser.is_head_office;
-    setActiveBranchId(canSeeAll ? 'all' : String(authUser.branch_id || 1));
-    setPage('dashboard');
-    void Promise.all([refreshSettings(), refreshBranches(), refreshBanks()]);
-  }, [refreshSettings, refreshBranches, refreshBanks]);
-
   const handleDataRestored = useCallback(() => {
     void Promise.all([refreshSettings(), refreshBranches(), refreshBanks()]);
     setDataRefreshKey((k) => k + 1);
   }, [refreshSettings, refreshBranches, refreshBanks]);
+
+  // Listen to Firebase Auth state & hydrate ERP directly from Firestore
+  useEffect(() => {
+    let cancelled = false;
+    const unsub = onAuthStateChanged(auth, (signedIn) => {
+      setFbUser(signedIn);
+      setAuthReady(true);
+
+      if (!signedIn) {
+        clearErpUser();
+        setUser(null);
+        setBooting(false);
+        setBootError('');
+        setQuotaError(false);
+        setSettings({});
+        setBranches([]);
+        setBanks([]);
+        return;
+      }
+
+      if (!signedIn.emailVerified) {
+        clearErpUser();
+        setUser(null);
+        setBooting(false);
+        setBootError('Please verify your Google account email address to access the ERP.');
+        return;
+      }
+
+      void (async () => {
+        setBooting(true);
+        setBootError('');
+        setQuotaError(false);
+        try {
+          setBootMessage('Initializing ERP workspace...');
+          await ensureEngineBooted();
+          wipeAndResetEngine();
+
+          setBootMessage('Loading saved data from Firebase Cloud...');
+          const rest = await restoreFromFirebase({ onProgress: setBootMessage });
+
+          if (!rest.restored) {
+            setBootMessage('Setting up initial Hussain Enterprises data...');
+            seedDefaultErpData();
+            bindGoogleUserToErp({
+              name: signedIn.displayName || 'Administrator',
+              email: signedIn.email || '',
+            });
+            setBootMessage('Saving initial data to Firebase Cloud...');
+            await pushToFirebase({
+              user: signedIn,
+              onlyDirty: false,
+              onProgress: setBootMessage,
+            });
+          }
+
+          if (cancelled) return;
+
+          const erpUser = bindGoogleUserToErp({
+            name: signedIn.displayName || 'Administrator',
+            email: signedIn.email || '',
+          });
+
+          setUser(erpUser);
+          setActiveBranchId('all');
+          setPage('dashboard');
+          await Promise.all([refreshSettings(), refreshBranches(), refreshBanks()]);
+          if (rest.restored) {
+            toast('success', `Loaded ${rest.restoredRows} records from Firebase Cloud.`);
+          } else {
+            toast('success', 'ERP initialized and backed up to Firebase Cloud.');
+          }
+        } catch (err) {
+          if (cancelled) return;
+          const quota = isQuotaExceededError(err);
+          setQuotaError(quota);
+          const raw = err instanceof Error ? err.message : String(err);
+          if (quota) {
+            setBootError('Firebase daily free quota exceeded. Quota resets tomorrow at midnight Pacific time.');
+          } else if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+            setBootError('Access denied by Firebase security rules. Please sign in with the authorized owner Google account.');
+          } else {
+            setBootError(raw || 'Failed to load ERP data from Firebase.');
+          }
+          clearErpUser();
+          setUser(null);
+        } finally {
+          if (!cancelled) {
+            setBooting(false);
+            setBootMessage('');
+          }
+        }
+      })();
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [refreshSettings, refreshBranches, refreshBanks, toast]);
 
   useEffect(() => {
     if (!user) return;
@@ -141,16 +218,25 @@ export default function App() {
     }
   }, [user, settings.logo_upload_id]);
 
+  const handleGoogleSignIn = async () => {
+    setBootError('');
+    setQuotaError(false);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('popup-closed-by-user')) {
+        setBootError(msg);
+      }
+    }
+  };
+
   const handleLogout = async () => {
     try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
+      await signOut(auth);
     } catch { /* ignore */ }
-    setAuthToken(null);
+    clearErpUser();
     setUser(null);
-    setSettings({});
-    setBanks([]);
-    setBranches([]);
-    void loadAuthStatus();
   };
 
   const openNewQuotation = () => {
@@ -163,35 +249,21 @@ export default function App() {
     setPage('quotation_builder');
   };
 
-  const companyName = settings.company_name || authStatus?.company_name || 'Hussain Enterprise';
+  const companyName = settings.company_name || 'Hussain Enterprise';
 
   if (!user) {
-    if (!authStatus) {
-      return (
-        <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] dark:bg-[#0B1120] p-6">
-          <div className="text-center max-w-sm space-y-3">
-            <p className="font-display text-base font-bold text-slate-900 dark:text-white">
-              {statusError ? 'Connection Error' : 'Loading Hussain Enterprise ERP...'}
-            </p>
-            {statusError && (
-              <>
-                <p className="text-xs text-red-600 dark:text-red-400">{statusError}</p>
-                <button
-                  type="button"
-                  onClick={() => void loadAuthStatus()}
-                  className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8]"
-                >
-                  Retry
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      );
-    }
     return (
       <>
-        <AuthScreen status={authStatus} onAuthenticated={handleAuthenticated} />
+        <AuthScreen
+          loading={!authReady || booting}
+          loadingMessage={!authReady ? 'Checking sign-in status...' : bootMessage}
+          error={bootError}
+          signedInEmail={fbUser?.email}
+          quotaExceeded={quotaError}
+          quotaHelpUrl={getQuotaHelpUrl()}
+          onSignInGoogle={() => void handleGoogleSignIn()}
+          onSignOut={() => void handleLogout()}
+        />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );
@@ -200,7 +272,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <FirebaseSyncProvider
-        erpAuthenticated={Boolean(user)}
+        fbUser={fbUser}
+        authReady={authReady}
+        erpReady={Boolean(user)}
         onDataRestored={handleDataRestored}
         toast={toast}
       >
@@ -227,181 +301,181 @@ export default function App() {
           toast={toast}
         >
           <div key={dataRefreshKey}>
-        {page === 'dashboard' && (
-          <DashboardPage
-            branchId={activeBranchId}
-            dark={dark}
-            onNavigate={setPage}
-            onOpenNewQuotation={openNewQuotation}
-            toast={toast}
-          />
-        )}
-        {page === 'quotations' && (
-          <QuotationsPage
-            user={user}
-            branchId={activeBranchId}
-            settings={settings}
-            banks={banks}
-            logoUrl={logoUrl}
-            onCreateNew={openNewQuotation}
-            onEdit={openEditQuotation}
-            onConverted={() => {
-              void refreshBanks();
-              setPage('sales');
-            }}
-            toast={toast}
-          />
-        )}
-        {page === 'quotation_builder' && (
-          <QuotationBuilder
-            user={user}
-            editId={editQuotationId}
-            branches={branches}
-            activeBranchId={activeBranchId}
-            settings={settings}
-            banks={banks}
-            logoUrl={logoUrl}
-            onBack={() => setPage('quotations')}
-            onSaved={() => setPage('quotations')}
-            toast={toast}
-          />
-        )}
-        {page === 'combos' && <CombosPage user={user} toast={toast} />}
-        {page === 'sales' && (
-          <SalesPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            settings={settings}
-            banks={banks}
-            logoUrl={logoUrl}
-            onOpenChallans={() => setPage('delivery_challans')}
-            toast={toast}
-          />
-        )}
-        {page === 'delivery_challans' && (
-          <DeliveryChallansPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            settings={settings}
-            logoUrl={logoUrl}
-            toast={toast}
-          />
-        )}
-        {page === 'purchases' && (
-          <PurchasesPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            banks={banks}
-            toast={toast}
-          />
-        )}
-        {page === 'inventory' && (
-          <InventoryPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            toast={toast}
-          />
-        )}
-        {page === 'customers' && (
-          <CustomersPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            companyName={companyName}
-            toast={toast}
-          />
-        )}
-        {page === 'suppliers' && (
-          <SuppliersPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            companyName={companyName}
-            toast={toast}
-          />
-        )}
-        {page === 'payments' && (
-          <PaymentsPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            banks={banks}
-            toast={toast}
-          />
-        )}
-        {page === 'expenses' && (
-          <ExpensesPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            banks={banks}
-            onBanksChanged={() => void refreshBanks()}
-            toast={toast}
-          />
-        )}
-        {page === 'accounting' && (
-          <AccountingPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            banks={banks}
-            companyName={companyName}
-            onBanksChanged={() => void refreshBanks()}
-            toast={toast}
-          />
-        )}
-        {page === 'solar_projects' && (
-          <SolarProjectsPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            toast={toast}
-          />
-        )}
-        {page === 'pm_surya_ghar' && (
-          <PmSuryaGharPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            companyName={companyName}
-            toast={toast}
-          />
-        )}
-        {page === 'hr' && (
-          <HrStaffPage
-            user={user}
-            branchId={activeBranchId}
-            branches={branches}
-            banks={banks}
-            onBanksChanged={() => void refreshBanks()}
-            toast={toast}
-          />
-        )}
-        {page === 'reports' && (
-          <ReportsPage
-            branchId={activeBranchId}
-            companyName={companyName}
-            toast={toast}
-          />
-        )}
-        {page === 'settings' && (
-          <SettingsPage
-            user={user}
-            settings={settings}
-            branches={branches}
-            banks={banks}
-            logoUrl={logoUrl}
-            initialTab={settingsTab}
-            onSettingsChanged={setSettings}
-            onBranchesChanged={() => void refreshBranches()}
-            onBanksChanged={() => void refreshBanks()}
-            toast={toast}
-          />
-        )}
+            {page === 'dashboard' && (
+              <DashboardPage
+                branchId={activeBranchId}
+                dark={dark}
+                onNavigate={setPage}
+                onOpenNewQuotation={openNewQuotation}
+                toast={toast}
+              />
+            )}
+            {page === 'quotations' && (
+              <QuotationsPage
+                user={user}
+                branchId={activeBranchId}
+                settings={settings}
+                banks={banks}
+                logoUrl={logoUrl}
+                onCreateNew={openNewQuotation}
+                onEdit={openEditQuotation}
+                onConverted={() => {
+                  void refreshBanks();
+                  setPage('sales');
+                }}
+                toast={toast}
+              />
+            )}
+            {page === 'quotation_builder' && (
+              <QuotationBuilder
+                user={user}
+                editId={editQuotationId}
+                branches={branches}
+                activeBranchId={activeBranchId}
+                settings={settings}
+                banks={banks}
+                logoUrl={logoUrl}
+                onBack={() => setPage('quotations')}
+                onSaved={() => setPage('quotations')}
+                toast={toast}
+              />
+            )}
+            {page === 'combos' && <CombosPage user={user} toast={toast} />}
+            {page === 'sales' && (
+              <SalesPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                settings={settings}
+                banks={banks}
+                logoUrl={logoUrl}
+                onOpenChallans={() => setPage('delivery_challans')}
+                toast={toast}
+              />
+            )}
+            {page === 'delivery_challans' && (
+              <DeliveryChallansPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                settings={settings}
+                logoUrl={logoUrl}
+                toast={toast}
+              />
+            )}
+            {page === 'purchases' && (
+              <PurchasesPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                banks={banks}
+                toast={toast}
+              />
+            )}
+            {page === 'inventory' && (
+              <InventoryPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                toast={toast}
+              />
+            )}
+            {page === 'customers' && (
+              <CustomersPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                companyName={companyName}
+                toast={toast}
+              />
+            )}
+            {page === 'suppliers' && (
+              <SuppliersPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                companyName={companyName}
+                toast={toast}
+              />
+            )}
+            {page === 'payments' && (
+              <PaymentsPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                banks={banks}
+                toast={toast}
+              />
+            )}
+            {page === 'expenses' && (
+              <ExpensesPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                banks={banks}
+                onBanksChanged={() => void refreshBanks()}
+                toast={toast}
+              />
+            )}
+            {page === 'accounting' && (
+              <AccountingPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                banks={banks}
+                companyName={companyName}
+                onBanksChanged={() => void refreshBanks()}
+                toast={toast}
+              />
+            )}
+            {page === 'solar_projects' && (
+              <SolarProjectsPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                toast={toast}
+              />
+            )}
+            {page === 'pm_surya_ghar' && (
+              <PmSuryaGharPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                companyName={companyName}
+                toast={toast}
+              />
+            )}
+            {page === 'hr' && (
+              <HrStaffPage
+                user={user}
+                branchId={activeBranchId}
+                branches={branches}
+                banks={banks}
+                onBanksChanged={() => void refreshBanks()}
+                toast={toast}
+              />
+            )}
+            {page === 'reports' && (
+              <ReportsPage
+                branchId={activeBranchId}
+                companyName={companyName}
+                toast={toast}
+              />
+            )}
+            {page === 'settings' && (
+              <SettingsPage
+                user={user}
+                settings={settings}
+                branches={branches}
+                banks={banks}
+                logoUrl={logoUrl}
+                initialTab={settingsTab}
+                onSettingsChanged={setSettings}
+                onBranchesChanged={() => void refreshBranches()}
+                onBanksChanged={() => void refreshBanks()}
+                toast={toast}
+              />
+            )}
           </div>
         </Layout>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
