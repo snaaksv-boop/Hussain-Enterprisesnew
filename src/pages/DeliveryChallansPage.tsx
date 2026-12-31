@@ -141,12 +141,18 @@ export const DeliveryChallansPage: React.FC<Props> = ({
     try {
       const res = await apiFetch<{
         ok: boolean;
-        cancel_summary?: { restocked_items: number; cancelled_invoice_no: string | null; kept_advance_amount: number } | null;
+        cancel_summary?: {
+          restocked_items: number;
+          cancelled_invoice_no: string | null;
+          cancelled_quote_no: string | null;
+          kept_advance_amount: number;
+        } | null;
       }>(`/api/delivery-challans/${id}/status`, { method: 'PATCH', body: { status: nextStatus } });
       if (nextStatus === 'Cancelled' && res.cancel_summary) {
         const parts = ['Challan cancelled'];
         if (res.cancel_summary.restocked_items > 0) parts.push(`${res.cancel_summary.restocked_items} item(s) stock IN`);
-        if (res.cancel_summary.cancelled_invoice_no) parts.push(`${res.cancel_summary.cancelled_invoice_no} removed from ledger`);
+        if (res.cancel_summary.cancelled_invoice_no) parts.push(`Invoice ${res.cancel_summary.cancelled_invoice_no} cancelled`);
+        if (res.cancel_summary.cancelled_quote_no) parts.push(`Quotation ${res.cancel_summary.cancelled_quote_no} cancelled`);
         if (res.cancel_summary.kept_advance_amount > 0) parts.push('advance kept refundable in Customer Ledger');
         toast('success', `${parts.join(' · ')}.`);
       } else {
@@ -568,8 +574,8 @@ export const DeliveryChallansPage: React.FC<Props> = ({
       <ConfirmModal
         open={Boolean(cancelTarget)}
         title="Cancel Delivery Challan"
-        message={`Cancel delivery challan ${cancelTarget?.challan_no || ''}? All products in this challan will automatically be returned to stock (Stock IN), and any linked invoice bill will be removed from the Customer Ledger. If the customer already paid an advance, it will stay as refundable credit in their ledger.`}
-        confirmLabel="Yes, Cancel & Stock IN"
+        message={`Cancel delivery challan ${cancelTarget?.challan_no || ''}? All products will automatically return to stock (Stock IN), and the linked Invoice & Quotation will both be marked Cancelled (and removed from the Customer Ledger & reports). Any advance already paid stays refundable in the Customer Ledger.`}
+        confirmLabel="Yes, Cancel All & Stock IN"
         onConfirm={() => {
           if (!cancelTarget) return;
           void handleStatusChange(cancelTarget.id, 'Cancelled');

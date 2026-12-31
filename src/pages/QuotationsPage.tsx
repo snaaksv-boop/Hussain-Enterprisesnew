@@ -199,7 +199,7 @@ export const QuotationsPage: React.FC<Props> = ({
                         <Button variant="ghost" size="sm" onClick={() => void handleDuplicate(q.id)} title="Duplicate">
                           <Copy className="h-3.5 w-3.5" />
                         </Button>
-                        {!q.converted_invoice_id && (
+                        {!q.converted_invoice_id && q.status !== 'Cancelled' && (
                           <Button variant="ghost" size="sm" onClick={() => void handleConvert(q.id)} title="Convert to Tax Invoice">
                             <ArrowRightCircle className="h-3.5 w-3.5 text-emerald-600" />
                           </Button>

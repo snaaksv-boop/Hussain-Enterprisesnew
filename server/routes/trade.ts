@@ -279,20 +279,34 @@ router.post('/delivery-challans', requirePermission('sales', 'create'), (req, re
 function cancelDeliveryChallanSideEffects(
   dcId: number,
   user: { id: number; name: string },
-): { restocked_items: number; cancelled_invoice_no: string | null; kept_advance_amount: number } {
+): { restocked_items: number; cancelled_invoice_no: string | null; cancelled_quote_no: string | null; kept_advance_amount: number } {
   const dc = get<{
     id: number;
     challan_no: string;
     branch_id: number;
     customer_id: number;
     invoice_id: number | null;
+    quotation_id: number | null;
     status: string;
-  }>('SELECT id, challan_no, branch_id, customer_id, invoice_id, status FROM delivery_challans WHERE id=? AND deleted_at IS NULL', dcId);
-  if (!dc) return { restocked_items: 0, cancelled_invoice_no: null, kept_advance_amount: 0 };
+  }>('SELECT id, challan_no, branch_id, customer_id, invoice_id, quotation_id, status FROM delivery_challans WHERE id=? AND deleted_at IS NULL', dcId);
+  if (!dc) return { restocked_items: 0, cancelled_invoice_no: null, cancelled_quote_no: null, kept_advance_amount: 0 };
 
   let restockedItems = 0;
-  let cancelledInvoiceNo: string | null = null;
   let keptAdvanceAmount = 0;
+  const cancelledInvNos: string[] = [];
+  const cancelledQuoteNos: string[] = [];
+  const invIdsToCancel = new Set<number>();
+  const quoteIdsToCancel = new Set<number>();
+
+  if (dc.invoice_id) invIdsToCancel.add(Number(dc.invoice_id));
+  if (dc.quotation_id) {
+    quoteIdsToCancel.add(Number(dc.quotation_id));
+    const quoteInvs = all<{ id: number }>(
+      'SELECT id FROM invoices WHERE quotation_id=? AND deleted_at IS NULL',
+      dc.quotation_id,
+    );
+    for (const qi of quoteInvs) invIdsToCancel.add(Number(qi.id));
+  }
 
   // Guard against double-restocking if already reversed
   const alreadyRestocked = get<{ cnt: number }>(
@@ -327,22 +341,31 @@ function cancelDeliveryChallanSideEffects(
     }
   }
 
-  // Remove linked invoice bill from Customer Ledger & accounting entries (keep any paid amount as customer advance)
-  if (dc.invoice_id) {
+  // Cancel all linked invoices (keep deleted_at NULL so Cancelled status shows visibly on Sales page, while ledger/reports exclude status='Cancelled')
+  for (const invId of invIdsToCancel) {
     const inv = get<{
       id: number;
       invoice_no: string;
-      customer_id: number;
-      grand_total: number;
+      quotation_id: number | null;
       paid_amount: number;
+      status: string;
       deleted_at: string | null;
-    }>('SELECT id, invoice_no, customer_id, grand_total, paid_amount, deleted_at FROM invoices WHERE id=?', dc.invoice_id);
+    }>('SELECT id, invoice_no, quotation_id, paid_amount, status, deleted_at FROM invoices WHERE id=?', invId);
 
-    if (inv && !inv.deleted_at) {
-      cancelledInvoiceNo = inv.invoice_no;
-      keptAdvanceAmount = round2(Number(inv.paid_amount) || 0);
+    if (!inv || inv.deleted_at) continue;
+    if (inv.quotation_id) quoteIdsToCancel.add(Number(inv.quotation_id));
+
+    const linkedQuotes = all<{ id: number }>(
+      'SELECT id FROM quotations WHERE converted_invoice_id=? AND deleted_at IS NULL',
+      inv.id,
+    );
+    for (const lq of linkedQuotes) quoteIdsToCancel.add(Number(lq.id));
+
+    if (inv.status !== 'Cancelled') {
+      cancelledInvNos.push(inv.invoice_no);
+      keptAdvanceAmount = round2(keptAdvanceAmount + (Number(inv.paid_amount) || 0));
       run(
-        `UPDATE invoices SET deleted_at=datetime('now'), status='Cancelled', balance_amount=0, updated_at=datetime('now') WHERE id=?`,
+        `UPDATE invoices SET status='Cancelled', balance_amount=0, updated_at=datetime('now') WHERE id=?`,
         inv.id,
       );
       run(`DELETE FROM accounting_entries WHERE ref_type='invoice' AND ref_id=?`, inv.id);
@@ -361,6 +384,20 @@ function cancelDeliveryChallanSideEffects(
     }
   }
 
+  // Cancel all linked quotations (keep deleted_at NULL so Cancelled status shows visibly on Quotations page)
+  for (const qId of quoteIdsToCancel) {
+    const qRow = get<{ id: number; quote_no: string; status: string; deleted_at: string | null }>(
+      'SELECT id, quote_no, status, deleted_at FROM quotations WHERE id=?',
+      qId,
+    );
+    if (!qRow || qRow.deleted_at || qRow.status === 'Cancelled') continue;
+    cancelledQuoteNos.push(qRow.quote_no);
+    run(`UPDATE quotations SET status='Cancelled', updated_at=datetime('now') WHERE id=?`, qRow.id);
+  }
+
+  const cancelledInvoiceNo = cancelledInvNos.length > 0 ? cancelledInvNos.join(', ') : null;
+  const cancelledQuoteNo = cancelledQuoteNos.length > 0 ? cancelledQuoteNos.join(', ') : null;
+
   logAudit({
     user: user as Express.Request['user'],
     branchId: dc.branch_id,
@@ -368,12 +405,13 @@ function cancelDeliveryChallanSideEffects(
     action: 'cancel_challan',
     entityId: dc.id,
     entityRef: dc.challan_no,
-    summary: `Cancelled challan ${dc.challan_no}${restockedItems ? ` · restocked ${restockedItems} line(s)` : ''}${cancelledInvoiceNo ? ` · removed ${cancelledInvoiceNo} from ledger` : ''}`,
+    summary: `Cancelled challan ${dc.challan_no}${restockedItems ? ` · restocked ${restockedItems} line(s)` : ''}${cancelledInvoiceNo ? ` · cancelled invoice ${cancelledInvoiceNo}` : ''}${cancelledQuoteNo ? ` · cancelled quotation ${cancelledQuoteNo}` : ''}`,
   });
 
   return {
     restocked_items: restockedItems,
     cancelled_invoice_no: cancelledInvoiceNo,
+    cancelled_quote_no: cancelledQuoteNo,
     kept_advance_amount: keptAdvanceAmount,
   };
 }
@@ -414,7 +452,7 @@ router.patch('/delivery-challans/:id/status', requirePermission('sales', 'edit')
   const prev = get<{ status: string }>('SELECT status FROM delivery_challans WHERE id=? AND deleted_at IS NULL', id);
   if (!prev) { res.status(404).json({ error: 'Delivery challan not found.' }); return; }
 
-  let cancelSummary: { restocked_items: number; cancelled_invoice_no: string | null; kept_advance_amount: number } | null = null;
+  let cancelSummary: { restocked_items: number; cancelled_invoice_no: string | null; cancelled_quote_no: string | null; kept_advance_amount: number } | null = null;
   transaction(() => {
     run(`UPDATE delivery_challans SET status=?, updated_at=datetime('now') WHERE id=?`, status, id);
     if (status === 'Cancelled' && prev.status !== 'Cancelled') {
@@ -687,7 +725,7 @@ router.post('/payments', requirePermission('payments', 'create'), (req, res) => 
       const openInvoices = all<{ id: number; invoice_no: string; grand_total: number; paid_amount: number; balance_amount: number }>(
         `SELECT id, invoice_no, grand_total, paid_amount, balance_amount
          FROM invoices
-         WHERE customer_id = ? AND deleted_at IS NULL AND balance_amount > 0.01
+         WHERE customer_id = ? AND deleted_at IS NULL AND status != 'Cancelled' AND balance_amount > 0.01
          ORDER BY invoice_date ASC, id ASC`,
         d.party_id,
       );

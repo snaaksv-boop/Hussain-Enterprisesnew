@@ -451,7 +451,7 @@ financeRouter.get('/accounting/statements', requirePermission('accounting', 'vie
   const totalDebit = round2(trial_balance.reduce((s, r) => s + r.debit, 0));
   const totalCredit = round2(trial_balance.reduce((s, r) => s + r.credit, 0));
 
-  const salesRow = get<{ total: number }>(`SELECT COALESCE(SUM(taxable_amount), 0) AS total FROM invoices WHERE deleted_at IS NULL ${scope ? 'AND branch_id = ?' : ''} ${from ? 'AND invoice_date >= ?' : ''} ${to ? 'AND invoice_date <= ?' : ''}`, ...params);
+  const salesRow = get<{ total: number }>(`SELECT COALESCE(SUM(taxable_amount), 0) AS total FROM invoices WHERE deleted_at IS NULL AND status != 'Cancelled' ${scope ? 'AND branch_id = ?' : ''} ${from ? 'AND invoice_date >= ?' : ''} ${to ? 'AND invoice_date <= ?' : ''}`, ...params);
   const purchaseRow = get<{ total: number }>(`SELECT COALESCE(SUM(taxable_amount), 0) AS total FROM purchases WHERE doc_type = 'invoice' AND deleted_at IS NULL ${scope ? 'AND branch_id = ?' : ''} ${from ? 'AND purchase_date >= ?' : ''} ${to ? 'AND purchase_date <= ?' : ''}`, ...params);
   const expenseRow = get<{ total: number }>(`SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE status = 'Approved' AND deleted_at IS NULL ${scope ? 'AND branch_id = ?' : ''} ${from ? 'AND expense_date >= ?' : ''} ${to ? 'AND expense_date <= ?' : ''}`, ...params);
   const otherIncRow = get<{ total: number }>(`SELECT COALESCE(SUM(amount), 0) AS total FROM accounting_entries WHERE deleted_at IS NULL AND voucher_type = 'Income' ${scope ? 'AND branch_id = ?' : ''} ${from ? 'AND entry_date >= ?' : ''} ${to ? 'AND entry_date <= ?' : ''}`, ...params);
@@ -467,7 +467,7 @@ financeRouter.get('/accounting/statements', requirePermission('accounting', 'vie
   const cashIn = get<{ total: number }>(`SELECT COALESCE(SUM(amount), 0) AS total FROM accounting_entries WHERE deleted_at IS NULL AND debit_account = 'Cash in Hand' ${scope ? 'AND branch_id = ?' : ''}`, ...(scope ? [scope] : []))?.total || 0;
   const cashOut = get<{ total: number }>(`SELECT COALESCE(SUM(amount), 0) AS total FROM accounting_entries WHERE deleted_at IS NULL AND credit_account = 'Cash in Hand' ${scope ? 'AND branch_id = ?' : ''}`, ...(scope ? [scope] : []))?.total || 0;
   const cashBal = round2(cashOpening + cashIn - cashOut);
-  const receivables = round2(get<{ total: number }>(`SELECT COALESCE(SUM(balance_amount), 0) AS total FROM invoices WHERE deleted_at IS NULL ${scope ? 'AND branch_id = ?' : ''}`, ...(scope ? [scope] : []))?.total || 0);
+  const receivables = round2(get<{ total: number }>(`SELECT COALESCE(SUM(balance_amount), 0) AS total FROM invoices WHERE deleted_at IS NULL AND status != 'Cancelled' ${scope ? 'AND branch_id = ?' : ''}`, ...(scope ? [scope] : []))?.total || 0);
   const payables = round2(get<{ total: number }>(`SELECT COALESCE(SUM(balance_amount), 0) AS total FROM purchases WHERE doc_type = 'invoice' AND deleted_at IS NULL ${scope ? 'AND branch_id = ?' : ''}`, ...(scope ? [scope] : []))?.total || 0);
   const stockValue = round2(get<{ total: number }>(`SELECT COALESCE(SUM(bs.qty * p.purchase_rate), 0) AS total FROM branch_stock bs JOIN products p ON p.id = bs.product_id WHERE p.deleted_at IS NULL ${scope ? 'AND bs.branch_id = ?' : ''}`, ...(scope ? [scope] : []))?.total || 0);
   const assets = round2(cashBal + bankBal + receivables + stockValue);

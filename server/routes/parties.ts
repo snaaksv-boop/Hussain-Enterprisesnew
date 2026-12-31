@@ -28,8 +28,8 @@ partiesRouter.get('/customers', requirePermission('customers', 'view'), (req, re
   }
   const customers = all<Record<string, unknown>>(
     `SELECT c.*, b.name AS branch_name,
-            COALESCE((SELECT SUM(i.grand_total) FROM invoices i WHERE i.customer_id = c.id AND i.deleted_at IS NULL), 0) AS total_billed,
-            COALESCE((SELECT SUM(i.balance_amount) FROM invoices i WHERE i.customer_id = c.id AND i.deleted_at IS NULL), 0) AS invoice_due,
+            COALESCE((SELECT SUM(i.grand_total) FROM invoices i WHERE i.customer_id = c.id AND i.deleted_at IS NULL AND i.status != 'Cancelled'), 0) AS total_billed,
+            COALESCE((SELECT SUM(i.balance_amount) FROM invoices i WHERE i.customer_id = c.id AND i.deleted_at IS NULL AND i.status != 'Cancelled'), 0) AS invoice_due,
             COALESCE((SELECT SUM(CASE WHEN p.direction = 'in' THEN p.total_amount ELSE -p.total_amount END) FROM payments p WHERE p.party_type = 'customer' AND p.party_id = c.id AND p.deleted_at IS NULL), 0) AS total_received,
             COALESCE((SELECT SUM(r.total_amount) FROM sales_returns r WHERE r.customer_id = c.id), 0) AS total_returns,
             COALESCE((SELECT COUNT(*) FROM quotations q WHERE q.customer_id = c.id AND q.deleted_at IS NULL), 0) AS quote_count,
@@ -65,7 +65,7 @@ partiesRouter.get('/customers/:id/ledger', requirePermission('customers', 'view'
     return;
   }
   const invoices = all<{ id: number; invoice_no: string; invoice_date: string; grand_total: number; paid_amount: number; balance_amount: number; status: string }>(
-    'SELECT id, invoice_no, invoice_date, grand_total, paid_amount, balance_amount, status FROM invoices WHERE customer_id = ? AND deleted_at IS NULL ORDER BY invoice_date ASC, id ASC',
+    `SELECT id, invoice_no, invoice_date, grand_total, paid_amount, balance_amount, status FROM invoices WHERE customer_id = ? AND deleted_at IS NULL AND status != 'Cancelled' ORDER BY invoice_date ASC, id ASC`,
     id,
   );
   const invItemsByInv = new Map<number, string[]>();

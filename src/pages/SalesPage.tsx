@@ -242,7 +242,7 @@ export const SalesPage: React.FC<Props> = ({
                             >
                               <Eye className="h-3.5 w-3.5 text-[#2563EB]" /> View Challan
                             </Button>
-                          ) : (
+                          ) : inv.status !== 'Cancelled' ? (
                             <Button
                               variant="secondary"
                               size="sm"
@@ -251,7 +251,7 @@ export const SalesPage: React.FC<Props> = ({
                             >
                               <Truck className="h-3.5 w-3.5" /> Challan
                             </Button>
-                          )}
+                          ) : null}
                           <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(inv)} title="Delete">
                             <Trash2 className="h-3.5 w-3.5 text-red-500" />
                           </Button>

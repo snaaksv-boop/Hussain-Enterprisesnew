@@ -40,7 +40,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
     case 'sales':
       title = 'Sales Report';
       columns = ['invoice_no', 'invoice_date', 'customer_name', 'branch_name', 'taxable_amount', 'gst_total', 'grand_total', 'paid_amount', 'balance_amount', 'status'];
-      rows = all(`SELECT i.invoice_no, i.invoice_date, c.name AS customer_name, b.name AS branch_name, i.taxable_amount, ROUND(i.cgst_amount+i.sgst_amount+i.igst_amount,2) AS gst_total, i.grand_total, i.paid_amount, i.balance_amount, i.status FROM invoices i JOIN customers c ON c.id=i.customer_id JOIN branches b ON b.id=i.branch_id WHERE i.deleted_at IS NULL${bClause('i.branch_id')}${dClause('i.invoice_date')} ORDER BY i.invoice_date DESC`);
+      rows = all(`SELECT i.invoice_no, i.invoice_date, c.name AS customer_name, b.name AS branch_name, i.taxable_amount, ROUND(i.cgst_amount+i.sgst_amount+i.igst_amount,2) AS gst_total, i.grand_total, i.paid_amount, i.balance_amount, i.status FROM invoices i JOIN customers c ON c.id=i.customer_id JOIN branches b ON b.id=i.branch_id WHERE i.deleted_at IS NULL AND i.status!='Cancelled'${bClause('i.branch_id')}${dClause('i.invoice_date')} ORDER BY i.invoice_date DESC`);
       break;
     case 'purchase':
       title = 'Purchase Report';
@@ -61,7 +61,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
                ROUND(COALESCE((SELECT SUM(taxable_amount) FROM purchases p WHERE p.doc_type='invoice' AND p.deleted_at IS NULL AND strftime('%Y-%m',p.purchase_date)=strftime('%Y-%m',i.invoice_date)${bClause('p.branch_id')}),0),2) AS purchases_taxable,
                ROUND(COALESCE((SELECT SUM(amount) FROM expenses e WHERE e.status='Approved' AND e.deleted_at IS NULL AND strftime('%Y-%m',e.expense_date)=strftime('%Y-%m',i.invoice_date)${bClause('e.branch_id')}),0),2) AS expenses,
                ROUND(SUM(taxable_amount) - COALESCE((SELECT SUM(taxable_amount) FROM purchases p WHERE p.doc_type='invoice' AND p.deleted_at IS NULL AND strftime('%Y-%m',p.purchase_date)=strftime('%Y-%m',i.invoice_date)${bClause('p.branch_id')}),0) - COALESCE((SELECT SUM(amount) FROM expenses e WHERE e.status='Approved' AND e.deleted_at IS NULL AND strftime('%Y-%m',e.expense_date)=strftime('%Y-%m',i.invoice_date)${bClause('e.branch_id')}),0),2) AS net_profit
-        FROM invoices i WHERE i.deleted_at IS NULL${bClause('i.branch_id')}${dClause('i.invoice_date')}
+        FROM invoices i WHERE i.deleted_at IS NULL AND i.status!='Cancelled'${bClause('i.branch_id')}${dClause('i.invoice_date')}
         GROUP BY period ORDER BY period DESC
       `);
       break;
@@ -74,7 +74,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
       title = 'GST Summary Report';
       columns = ['doc_type', 'doc_no', 'doc_date', 'party_name', 'taxable_amount', 'cgst', 'sgst', 'igst', 'grand_total'];
       rows = all(`
-        SELECT 'Output (Sale)' AS doc_type, i.invoice_no AS doc_no, i.invoice_date AS doc_date, c.name AS party_name, i.taxable_amount, i.cgst_amount AS cgst, i.sgst_amount AS sgst, i.igst_amount AS igst, i.grand_total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.deleted_at IS NULL${bClause('i.branch_id')}${dClause('i.invoice_date')}
+        SELECT 'Output (Sale)' AS doc_type, i.invoice_no AS doc_no, i.invoice_date AS doc_date, c.name AS party_name, i.taxable_amount, i.cgst_amount AS cgst, i.sgst_amount AS sgst, i.igst_amount AS igst, i.grand_total FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.deleted_at IS NULL AND i.status!='Cancelled'${bClause('i.branch_id')}${dClause('i.invoice_date')}
         UNION ALL
         SELECT 'Input (Purchase)' AS doc_type, p.ref_no AS doc_no, p.purchase_date AS doc_date, s.name AS party_name, p.taxable_amount, p.cgst_amount AS cgst, p.sgst_amount AS sgst, p.igst_amount AS igst, p.grand_total FROM purchases p JOIN suppliers s ON s.id=p.supplier_id WHERE p.doc_type='invoice' AND p.deleted_at IS NULL${bClause('p.branch_id')}${dClause('p.purchase_date')}
         ORDER BY doc_date DESC
@@ -88,7 +88,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
     case 'outstanding':
       title = 'Customer Outstanding Report';
       columns = ['name', 'phone', 'city', 'category', 'branch_name', 'total_billed', 'balance_due'];
-      rows = all(`SELECT c.name, c.phone, c.city, c.category, b.name AS branch_name, COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0) AS total_billed, ROUND(c.opening_balance + COALESCE((SELECT SUM(balance_amount) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0),2) AS balance_due FROM customers c JOIN branches b ON b.id=c.branch_id WHERE c.deleted_at IS NULL${bClause('c.branch_id')} ORDER BY balance_due DESC`);
+      rows = all(`SELECT c.name, c.phone, c.city, c.category, b.name AS branch_name, COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL AND i.status!='Cancelled'),0) AS total_billed, ROUND(c.opening_balance + COALESCE((SELECT SUM(balance_amount) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL AND i.status!='Cancelled'),0),2) AS balance_due FROM customers c JOIN branches b ON b.id=c.branch_id WHERE c.deleted_at IS NULL${bClause('c.branch_id')} ORDER BY balance_due DESC`);
       break;
     case 'collection':
       title = 'Payment Collection Report';
@@ -98,7 +98,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
     case 'customer':
       title = 'Customer Analysis Report';
       columns = ['name', 'company_name', 'phone', 'gstin', 'category', 'invoices', 'total_sales', 'outstanding'];
-      rows = all(`SELECT c.name, c.company_name, c.phone, c.gstin, c.category, COALESCE((SELECT COUNT(*) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0) AS invoices, COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0) AS total_sales, COALESCE((SELECT SUM(balance_amount) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0) AS outstanding FROM customers c WHERE c.deleted_at IS NULL${bClause('c.branch_id')} ORDER BY total_sales DESC`);
+      rows = all(`SELECT c.name, c.company_name, c.phone, c.gstin, c.category, COALESCE((SELECT COUNT(*) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL AND i.status!='Cancelled'),0) AS invoices, COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL AND i.status!='Cancelled'),0) AS total_sales, COALESCE((SELECT SUM(balance_amount) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL AND i.status!='Cancelled'),0) AS outstanding FROM customers c WHERE c.deleted_at IS NULL${bClause('c.branch_id')} ORDER BY total_sales DESC`);
       break;
     case 'supplier':
       title = 'Supplier Analysis Report';
@@ -108,7 +108,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
     case 'product':
       title = 'Product-wise Sales Report';
       columns = ['title', 'line_type', 'total_qty', 'total_revenue'];
-      rows = all(`SELECT ii.title, ii.line_type, ROUND(SUM(ii.qty),2) AS total_qty, ROUND(SUM(ii.line_total),2) AS total_revenue FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE i.deleted_at IS NULL${bClause('i.branch_id')}${dClause('i.invoice_date')} GROUP BY ii.title, ii.line_type ORDER BY total_revenue DESC`);
+      rows = all(`SELECT ii.title, ii.line_type, ROUND(SUM(ii.qty),2) AS total_qty, ROUND(SUM(ii.line_total),2) AS total_revenue FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE i.deleted_at IS NULL AND i.status!='Cancelled'${bClause('i.branch_id')}${dClause('i.invoice_date')} GROUP BY ii.title, ii.line_type ORDER BY total_revenue DESC`);
       break;
     case 'solar':
       title = 'Solar Project Report';
@@ -125,7 +125,7 @@ adminRouter.get('/reports/:key', requirePermission('reports', 'view'), (req, res
       columns = ['branch_name', 'city', 'sales_total', 'purchase_total', 'expense_total', 'quotations', 'customers'];
       rows = all(`
         SELECT b.name AS branch_name, b.city,
-               COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.branch_id=b.id AND i.deleted_at IS NULL${dClause('i.invoice_date')}),0) AS sales_total,
+               COALESCE((SELECT SUM(grand_total) FROM invoices i WHERE i.branch_id=b.id AND i.deleted_at IS NULL AND i.status!='Cancelled'${dClause('i.invoice_date')}),0) AS sales_total,
                COALESCE((SELECT SUM(grand_total) FROM purchases p WHERE p.branch_id=b.id AND p.doc_type='invoice' AND p.deleted_at IS NULL${dClause('p.purchase_date')}),0) AS purchase_total,
                COALESCE((SELECT SUM(amount) FROM expenses e WHERE e.branch_id=b.id AND e.status='Approved' AND e.deleted_at IS NULL${dClause('e.expense_date')}),0) AS expense_total,
                COALESCE((SELECT COUNT(*) FROM quotations q WHERE q.branch_id=b.id AND q.deleted_at IS NULL),0) AS quotations,

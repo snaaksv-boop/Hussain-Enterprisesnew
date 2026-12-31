@@ -361,6 +361,7 @@ router.post('/quotations/:id/convert', requirePermission('sales', 'create'), (re
   const id = isValidId(req.params.id);
   const q = id ? get<Record<string, unknown>>('SELECT * FROM quotations WHERE id=? AND deleted_at IS NULL', id) : null;
   if (!q) { res.status(404).json({ error: 'Quotation not found.' }); return; }
+  if (q.status === 'Cancelled') { res.status(409).json({ error: 'Cancelled quotation cannot be converted to invoice.' }); return; }
   if (q.converted_invoice_id) { res.status(409).json({ error: 'Quotation already converted to invoice.' }); return; }
   const items = all<{ line_type: string; product_id: number | null; combo_id: number | null; title: string; description: string; brand: string; model: string; hsn_code: string; qty: number; unit: string; rate: number; discount_pct: number; discount_amount: number; gst_rate: number; taxable_amount: number; tax_amount: number; line_total: number; child_items_json: string }>('SELECT * FROM quotation_items WHERE quotation_id=? ORDER BY sort_order ASC', id!);
   const settings = getAllSettings();
