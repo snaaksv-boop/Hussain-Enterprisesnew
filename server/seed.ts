@@ -63,20 +63,20 @@ export function seedIfEmpty(): void {
       upi_id: 'hussainenterprise8463@sbi',
       upi_payee_name: 'Hussain Enterprise',
       quote_prefix: 'HE-Q',
-      quote_seq: '4093',
+      quote_seq: '1',
       invoice_prefix: 'HE-INV',
-      invoice_seq: '107',
+      invoice_seq: '1',
       challan_prefix: 'HE-DC',
-      challan_seq: '3098',
+      challan_seq: '1',
       purchase_prefix: 'HE-PUR',
       po_prefix: 'HE-PO',
-      purchase_seq: '205',
+      purchase_seq: '1',
       receipt_prefix: 'HE-RCP',
-      payment_seq: '510',
+      payment_seq: '1',
       expense_prefix: 'HE-EXP',
-      expense_seq: '306',
-      voucher_seq: '850',
-      project_seq: '4',
+      expense_seq: '1',
+      voucher_seq: '1',
+      project_seq: '1',
       emp_seq: '6',
       default_gst_rate: '5',
       currency_symbol: '₹',
@@ -93,11 +93,11 @@ export function seedIfEmpty(): void {
     // Branches
     const nagaonId = run(
       `INSERT INTO branches (code, name, address, city, state, state_code, pin, phone, email, gstin, is_head_office, cash_opening_balance)
-       VALUES ('NGN', 'Nagaon Head Office', 'Rangagorah Huz, PO: Haibargaon', 'Nagaon', 'Assam', '18', '782002', '+91 9365647772', 'info@hussainenterprise.cloud', '18ADBPH0771R2Z6', 1, 250000)`,
+       VALUES ('NGN', 'Nagaon Head Office', 'Rangagorah Huz, PO: Haibargaon', 'Nagaon', 'Assam', '18', '782002', '+91 9365647772', 'info@hussainenterprise.cloud', '18ADBPH0771R2Z6', 1, 0)`,
     ).lastInsertRowid;
     const jalukbariId = run(
       `INSERT INTO branches (code, name, address, city, state, state_code, pin, phone, email, gstin, is_head_office, cash_opening_balance)
-       VALUES ('JLB', 'Jalukbari Branch', 'AT Road, Near Jalukbari Flyover', 'Guwahati', 'Assam', '18', '781014', '+91 9365647772', 'jalukbari@hussainenterprise.cloud', '18ADBPH0771R2Z6', 0, 120000)`,
+       VALUES ('JLB', 'Jalukbari Branch', 'AT Road, Near Jalukbari Flyover', 'Guwahati', 'Assam', '18', '781014', '+91 9365647772', 'jalukbari@hussainenterprise.cloud', '18ADBPH0771R2Z6', 0, 0)`,
     ).lastInsertRowid;
 
     // Roles
@@ -179,20 +179,20 @@ export function seedIfEmpty(): void {
     ];
     for (const c of expCats) run('INSERT INTO expense_categories (name, is_default) VALUES (?, 1)', c);
 
-    // Bank Accounts
+    // Bank Accounts (opening balance starts at 0 for clean launch)
     const hdfcMain = run(
       `INSERT INTO bank_accounts (branch_id, bank_name, account_name, branch_name, account_no, ifsc, upi_id, opening_balance, current_balance, show_on_quote)
-       VALUES (?, 'HDFC Bank', 'HUSSAIN ENTERPRISE', 'Nagaon', '99999365647772', 'HDFC0002036', 'hussainenterprise8463@sbi', 420000, 420000, 1)`,
+       VALUES (?, 'HDFC Bank', 'HUSSAIN ENTERPRISE', 'Nagaon', '99999365647772', 'HDFC0002036', 'hussainenterprise8463@sbi', 0, 0, 1)`,
       nagaonId,
     ).lastInsertRowid;
     const sbiMain = run(
       `INSERT INTO bank_accounts (branch_id, bank_name, account_name, branch_name, account_no, ifsc, upi_id, opening_balance, current_balance, show_on_quote)
-       VALUES (?, 'State Bank of India', 'HUSSAIN ENTERPRISE', 'Haibargaon', '44466228203', 'SBIN0000146', 'hussainenterprise8463@sbi', 360000, 360000, 1)`,
+       VALUES (?, 'State Bank of India', 'HUSSAIN ENTERPRISE', 'Haibargaon', '44466228203', 'SBIN0000146', 'hussainenterprise8463@sbi', 0, 0, 1)`,
       nagaonId,
     ).lastInsertRowid;
     const hdfcJlb = run(
       `INSERT INTO bank_accounts (branch_id, bank_name, account_name, branch_name, account_no, ifsc, upi_id, opening_balance, current_balance, show_on_quote)
-       VALUES (?, 'HDFC Bank', 'HUSSAIN ENTERPRISE JLB', 'Jalukbari', '50200088441290', 'HDFC0002036', '', 195000, 195000, 0)`,
+       VALUES (?, 'HDFC Bank', 'HUSSAIN ENTERPRISE JLB', 'Jalukbari', '50200088441290', 'HDFC0002036', '', 0, 0, 0)`,
       jalukbariId,
     ).lastInsertRowid;
 
@@ -243,12 +243,9 @@ export function seedIfEmpty(): void {
         sku, name, cat, brand, model, unit, hsn, gst, pr, wr, rr, min,
       ).lastInsertRowid;
       prodIdByName[name.toLowerCase()] = pid;
-      // Seed realistic branch stock (with a couple intentionally low for alerts)
-      const isLow = sku === 'IN-VIS-33' || sku === 'IN-EAS-36' || sku === 'IN-DEY-5H';
-      const nQty = isLow ? 2 : Math.max(min * 3, 25);
-      const jQty = isLow ? 1 : Math.max(min * 2, 15);
-      run('INSERT INTO branch_stock (branch_id, product_id, qty) VALUES (?, ?, ?)', nagaonId, pid, nQty);
-      run('INSERT INTO branch_stock (branch_id, product_id, qty) VALUES (?, ?, ?)', jalukbariId, pid, jQty);
+      // Launch mode: start every product at 0 stock in every branch
+      run('INSERT INTO branch_stock (branch_id, product_id, qty) VALUES (?, ?, 0)', nagaonId, pid);
+      run('INSERT INTO branch_stock (branch_id, product_id, qty) VALUES (?, ?, 0)', jalukbariId, pid);
     }
 
     const pid = (name: string) => prodIdByName[name.toLowerCase()] || null;
@@ -292,8 +289,8 @@ export function seedIfEmpty(): void {
       return cid;
     };
 
-    const adani3kwComboId = insertCombo('CMB-ADA-3KW', 'ADANI 3KW FULL KIT', 'On-grid', 3, 105300, 'Complete 3KW On-Grid Adani Bifacial Kit with Visiontek Inverter & full accessories', adaniItems);
-    const eastman3kwComboId = insertCombo('CMB-EAS-3KW', 'EASTMAN 3KW FULL KIT', 'On-grid', 3, 104500, 'Complete 3KW On-Grid Eastman 550Wp Bifacial Kit with 3.6KW 1Ph Inverter & full accessories', eastmanItems);
+    insertCombo('CMB-ADA-3KW', 'ADANI 3KW FULL KIT', 'On-grid', 3, 105300, 'Complete 3KW On-Grid Adani Bifacial Kit with Visiontek Inverter & full accessories', adaniItems);
+    insertCombo('CMB-EAS-3KW', 'EASTMAN 3KW FULL KIT', 'On-grid', 3, 104500, 'Complete 3KW On-Grid Eastman 550Wp Bifacial Kit with 3.6KW 1Ph Inverter & full accessories', eastmanItems);
     insertCombo('CMB-1KW-OG', '1KW Solar On-Grid Combo', 'On-grid', 1, 52000, 'Starter 1KW rooftop solar package', [
       { product_id: pid('Adani 545Wp Bifacial Solar Panel'), item_name: 'Adani 545Wp Bifacial Solar Panel', hsn_code: '85414300', qty: 2, unit: 'Nos', rate: 12200, discount_pct: 0, gst_rate: 5, is_optional: false },
       { product_id: pid('ACDB 1PH'), item_name: 'ACDB 1PH', hsn_code: '8538', qty: 1, unit: 'Pcs', rate: 1150, discount_pct: 0, gst_rate: 5, is_optional: false },
@@ -319,210 +316,8 @@ export function seedIfEmpty(): void {
       { product_id: pid('Luminous 150Ah Tall Tubular Battery'), item_name: 'Luminous 150Ah Tall Tubular Battery', hsn_code: '85072000', qty: 4, unit: 'Nos', rate: 13200, discount_pct: 0, gst_rate: 5, is_optional: false },
     ]);
 
-    // Customers (includes A R ENTERPRISE and PAPU ENTERPRISE from user PDFs)
-    const arEntId = run(
-      `INSERT INTO customers (branch_id, name, company_name, phone, email, address, city, state, state_code, gstin, category, notes)
-       VALUES (?, 'A R ENTERPRISE', 'A R ENTERPRISE', '9435011223', 'ar.enterprise@example.com', 'Begenaati, Nagaon', 'Nagaon', 'Assam', '18', '', 'Dealer', 'Repeat solar kit buyer')`,
-      nagaonId,
-    ).lastInsertRowid;
-    const papuEntId = run(
-      `INSERT INTO customers (branch_id, name, company_name, phone, email, address, city, state, state_code, gstin, category, notes)
-       VALUES (?, 'PAPU ENTERPRISE', 'PAPU ENTERPRISE', '9864077889', '', 'Nagaon, Assam', 'Nagaon', 'Assam', '18', '', 'Dealer', 'Eastman 3KW Full Kit delivery challan customer')`,
-      nagaonId,
-    ).lastInsertRowid;
-    const kamrupHomeId = run(
-      `INSERT INTO customers (branch_id, name, company_name, phone, email, address, city, state, state_code, gstin, category)
-       VALUES (?, 'Dipak Sarma', '', '9706022334', 'dipak.sarma@example.com', 'Jalukbari, Near Gauhati University', 'Guwahati', 'Assam', '18', '', 'PM Surya Ghar')`,
-      jalukbariId,
-    ).lastInsertRowid;
-    const bharaliId = run(
-      `INSERT INTO customers (branch_id, name, company_name, phone, email, address, city, state, state_code, gstin, category)
-       VALUES (?, 'Bharali Hardware & Electricals', 'Bharali Hardware', '9854033445', '', 'Maligaon Chariali', 'Guwahati', 'Assam', '18', '18AABFB1234K1Z2', 'Wholesale')`,
-      jalukbariId,
-    ).lastInsertRowid;
-
-    // Suppliers
-    const adaniSupId = run(
-      `INSERT INTO suppliers (branch_id, name, contact_person, phone, email, address, state, state_code, gstin, bank_name, account_name, account_no, ifsc)
-       VALUES (?, 'Northeast Solar Distributors', 'Sandeep Agarwal', '9435099881', 'orders@nesolar.example.com', 'Beltola, Guwahati, Assam', 'Assam', '18', '18AAECN4455M1Z8', 'ICICI Bank', 'Northeast Solar Distributors', '004205009876', 'ICIC0000042')`,
-      jalukbariId,
-    ).lastInsertRowid;
-    const eastmanSupId = run(
-      `INSERT INTO suppliers (branch_id, name, contact_person, phone, email, address, state, state_code, gstin, bank_name, account_name, account_no, ifsc)
-       VALUES (?, 'Eastman Auto & Power Ltd', 'Vikram Mehta', '9811044332', 'dispatch@eastman.example.com', 'Gurugram, Haryana', 'Haryana', '06', '06AAACE2341F1Z5', 'HDFC Bank', 'Eastman Auto & Power Ltd', '00112233445566', 'HDFC0000011')`,
-      nagaonId,
-    ).lastInsertRowid;
-
-    // Sample Quotation HE-Q/2026-27/12/4090 (₹1,05,300)
-    const qCalc = calculateDocument({
-      items: [{
-        line_type: 'bundle',
-        combo_id: adani3kwComboId,
-        title: 'ADANI 3KW FULL KIT',
-        hsn_code: '85414300',
-        qty: 1,
-        unit: 'Kit',
-        rate: 105300,
-        gst_rate: 5,
-        child_items: adaniItems,
-      }],
-      pricing_mode: 'inclusive',
-      tax_type: 'cgst_sgst',
-    });
-    const q1Id = run(
-      `INSERT INTO quotations (quote_no, branch_id, customer_id, quote_date, valid_until, expected_delivery, pricing_mode, tax_type, status,
-        item_subtotal, bundle_subtotal, combo_subtotal, line_discount_total, overall_discount_type, overall_discount_value, overall_discount_amount,
-        taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, advance_amount, balance_payable, terms_text, footer_note, created_by_name)
-       VALUES ('HE-Q/2026-27/12/4090', ?, ?, '2026-12-20', '2026-12-30', '2026-12-29', 'inclusive', 'cgst_sgst', 'Sent',
-        ?, ?, ?, ?, 'flat', 0, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'All above items Including GST', 'Parbej Musharof')`,
-      nagaonId, arEntId, qCalc.item_subtotal, qCalc.bundle_subtotal, qCalc.combo_subtotal, qCalc.line_discount_total,
-      qCalc.overall_discount_amount, qCalc.taxable_amount, qCalc.cgst_amount, qCalc.sgst_amount, qCalc.igst_amount,
-      qCalc.grand_total, qCalc.balance_payable, DEFAULT_TERMS,
-    ).lastInsertRowid;
-    const ql1 = qCalc.lines[0];
-    run(
-      `INSERT INTO quotation_items (quotation_id, line_type, combo_id, title, hsn_code, qty, unit, rate, discount_pct, discount_amount, gst_rate, taxable_amount, tax_amount, line_total, child_items_json, sort_order)
-       VALUES (?, 'bundle', ?, ?, '85414300', 1, 'Kit', ?, 0, 0, 5, ?, ?, ?, ?, 0)`,
-      q1Id, adani3kwComboId, ql1.title, ql1.rate, ql1.taxable_amount, ql1.tax_amount, ql1.line_total, JSON.stringify(ql1.child_items),
-    );
-
-    // Second Quotation
-    const q2Calc = calculateDocument({
-      items: [{ line_type: 'combo', combo_id: eastman3kwComboId, title: 'EASTMAN 3KW FULL KIT', hsn_code: '85414300', qty: 2, unit: 'Kit', rate: 104500, gst_rate: 5, child_items: eastmanItems }],
-      pricing_mode: 'inclusive',
-      tax_type: 'cgst_sgst',
-    });
-    const q2Id = run(
-      `INSERT INTO quotations (quote_no, branch_id, customer_id, quote_date, valid_until, pricing_mode, tax_type, status,
-        item_subtotal, bundle_subtotal, combo_subtotal, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, balance_payable, terms_text, footer_note, created_by_name)
-       VALUES ('HE-Q/2026-27/12/4091', ?, ?, '2026-12-26', '2027-01-05', 'inclusive', 'cgst_sgst', 'Draft',
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'All above items Including GST', 'Raju Das')`,
-      jalukbariId, bharaliId, q2Calc.item_subtotal, q2Calc.bundle_subtotal, q2Calc.combo_subtotal, q2Calc.taxable_amount,
-      q2Calc.cgst_amount, q2Calc.sgst_amount, q2Calc.igst_amount, q2Calc.grand_total, q2Calc.grand_total, DEFAULT_TERMS,
-    ).lastInsertRowid;
-    run(
-      `INSERT INTO quotation_items (quotation_id, line_type, combo_id, title, hsn_code, qty, unit, rate, gst_rate, taxable_amount, tax_amount, line_total, child_items_json, sort_order)
-       VALUES (?, 'combo', ?, 'EASTMAN 3KW FULL KIT', '85414300', 2, 'Kit', 104500, 5, ?, ?, ?, ?, 0)`,
-      q2Id, eastman3kwComboId, q2Calc.taxable_amount, q2Calc.cgst_amount + q2Calc.sgst_amount, q2Calc.grand_total, JSON.stringify(eastmanItems),
-    );
-
-    // Sample Delivery Challan matching user's exact PDF HE-DC/2026-27/12/3097
-    const dcId = run(
-      `INSERT INTO delivery_challans (challan_no, branch_id, customer_id, challan_date, dispatch_date, vehicle_no, deliver_to_address, driver_name, transport_name, status, notes, created_by_name)
-       VALUES ('HE-DC/2026-27/12/3097', ?, ?, '2026-12-30', '', '', '', '', '', 'Draft', 'Eastman 3KW Full Kit dispatch challan', 'Admin User')`,
-      nagaonId, papuEntId,
-    ).lastInsertRowid;
-    run(
-      `INSERT INTO delivery_challan_items (challan_id, line_type, combo_id, title, hsn_code, qty, unit, child_items_json, sort_order)
-       VALUES (?, 'bundle', ?, 'EASTMAN 3KW FULL KIT', '85414300', 1, 'Kit', ?, 0)`,
-      dcId, eastman3kwComboId, JSON.stringify(EASTMAN_3KW_CHALLAN_ITEMS),
-    );
-
-    // Sample Sales Invoices + Ledger Entries
-    const seedInv = (no: string, brId: number, custId: number, date: string, title: string, qty: number, rate: number, paid: number, bankId: number, children: typeof eastmanItems = []) => {
-      const calc = calculateDocument({
-        items: [{ line_type: children.length ? 'bundle' : 'normal', title, hsn_code: '85414300', qty, unit: children.length ? 'Kit' : 'Nos', rate, gst_rate: 5, child_items: children }],
-        pricing_mode: 'inclusive',
-        tax_type: 'cgst_sgst',
-      });
-      const bal = Math.max(0, calc.grand_total - paid);
-      const status = bal <= 0.01 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid';
-      const invId = run(
-        `INSERT INTO invoices (invoice_no, branch_id, customer_id, invoice_date, due_date, sale_type, pricing_mode, tax_type, status,
-          item_subtotal, bundle_subtotal, combo_subtotal, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, paid_amount, balance_amount, terms_text, created_by_name)
-         VALUES (?, ?, ?, ?, ?, 'gst', 'inclusive', 'cgst_sgst', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Parbej Musharof')`,
-        no, brId, custId, date, date, status, calc.item_subtotal, calc.bundle_subtotal, calc.combo_subtotal,
-        calc.taxable_amount, calc.cgst_amount, calc.sgst_amount, calc.igst_amount, calc.grand_total, paid, bal, DEFAULT_TERMS,
-      ).lastInsertRowid;
-      run(
-        `INSERT INTO invoice_items (invoice_id, line_type, title, hsn_code, qty, unit, rate, gst_rate, taxable_amount, tax_amount, line_total, child_items_json, sort_order)
-         VALUES (?, ?, ?, '85414300', ?, ?, ?, 5, ?, ?, ?, ?, 0)`,
-        invId, children.length ? 'bundle' : 'normal', title, qty, children.length ? 'Kit' : 'Nos', rate, calc.taxable_amount, calc.cgst_amount + calc.sgst_amount, calc.grand_total, JSON.stringify(children),
-      );
-      const cust = get<{ name: string }>('SELECT name FROM customers WHERE id=?', custId)!;
-      postAccountingEntry({
-        entryNo: `HE-VCH-${invId}A`, branchId: brId, entryDate: date, voucherType: 'Sale',
-        debitAccount: `Customer - ${cust.name}`, creditAccount: 'Sales Revenue',
-        partyType: 'customer', partyId: custId, amount: calc.grand_total, narration: `Tax Invoice ${no}`, refType: 'invoice', refId: invId, refNo: no,
-      });
-      if (paid > 0) {
-        const b = get<{ bank_name: string }>('SELECT bank_name FROM bank_accounts WHERE id=?', bankId)!;
-        run(
-          `INSERT INTO payments (receipt_no, branch_id, direction, party_type, party_id, party_name, invoice_id, ref_no, payment_date, total_amount, splits_json, remarks)
-           VALUES (?, ?, 'in', 'customer', ?, ?, ?, ?, ?, ?, ?, 'Against invoice')`,
-          `HE-RCP-${no.slice(-3)}`, brId, custId, cust.name, invId, no, date, paid, JSON.stringify([{ mode: 'Bank Transfer', amount: paid, bank_account_id: bankId }]),
-        );
-        postAccountingEntry({
-          entryNo: `HE-VCH-${invId}B`, branchId: brId, entryDate: date, voucherType: 'Receipt',
-          debitAccount: bankAccountLabel(bankId, b.bank_name), creditAccount: `Customer - ${cust.name}`,
-          partyType: 'customer', partyId: custId, bankAccountId: bankId, paymentMode: 'Bank Transfer', amount: paid, narration: `Payment received for ${no}`, refType: 'invoice', refId: invId, refNo: no,
-        });
-      }
-      return invId;
-    };
-
-    seedInv('HE-INV/2026-27/101', nagaonId, arEntId, '2026-09-18', 'ADANI 3KW FULL KIT', 2, 105300, 210600, hdfcMain, adaniItems);
-    seedInv('HE-INV/2026-27/102', jalukbariId, kamrupHomeId, '2026-10-12', 'EASTMAN 3KW FULL KIT', 1, 104500, 75000, hdfcJlb, eastmanItems);
-    seedInv('HE-INV/2026-27/103', jalukbariId, bharaliId, '2026-11-21', '5KW Solar On-Grid Combo', 1, 198000, 198000, hdfcJlb);
-    seedInv('HE-INV/2026-27/104', nagaonId, papuEntId, '2026-12-10', 'EASTMAN 3KW FULL KIT', 1, 104500, 50000, sbiMain, eastmanItems);
-    seedInv('HE-INV/2026-27/105', jalukbariId, bharaliId, '2026-12-22', 'Adani 545Wp Bifacial Solar Panel', 10, 13400, 134000, hdfcJlb);
-
-    // Purchases + PO
-    const pur1 = run(
-      `INSERT INTO purchases (ref_no, doc_type, branch_id, supplier_id, purchase_date, supplier_invoice_no, status, taxable_amount, cgst_amount, sgst_amount, grand_total, paid_amount, balance_amount)
-       VALUES ('HE-PUR-201', 'invoice', ?, ?, '2026-11-15', 'NES-8841', 'Received', 300000, 7500, 7500, 315000, 200000, 115000)`,
-      jalukbariId, adaniSupId,
-    ).lastInsertRowid;
-    postAccountingEntry({
-      entryNo: 'HE-VCH-P1', branchId: jalukbariId, entryDate: '2026-11-15', voucherType: 'Purchase',
-      debitAccount: 'Purchase / Inventory', creditAccount: 'Supplier - Northeast Solar Distributors',
-      partyType: 'supplier', partyId: adaniSupId, amount: 315000, narration: 'Purchase HE-PUR-201', refType: 'purchase', refId: pur1, refNo: 'HE-PUR-201',
-    });
-    run(
-      `INSERT INTO purchases (ref_no, doc_type, branch_id, supplier_id, purchase_date, status, taxable_amount, cgst_amount, sgst_amount, grand_total, paid_amount, balance_amount)
-       VALUES ('HE-PO-202', 'po', ?, ?, '2026-12-27', 'Ordered', 180000, 4500, 4500, 189000, 0, 189000)`,
-      nagaonId, eastmanSupId,
-    );
-
-    // Expenses
-    const expSeed: Array<[string, number, string, string, string, number, string, number | null]> = [
-      ['HE-EXP-301', nagaonId, '2026-12-02', 'Office Rent', 'Haibargaon Complex', 18000, 'Bank Transfer', hdfcMain],
-      ['HE-EXP-302', jalukbariId, '2026-12-05', 'Office Rent', 'AT Road Landlord', 22000, 'Bank Transfer', hdfcJlb],
-      ['HE-EXP-303', jalukbariId, '2026-12-14', 'Transportation', 'Assam Cargo', 6400, 'Cash', null],
-      ['HE-EXP-304', nagaonId, '2026-12-18', 'Loading', 'Daily Labour', 2200, 'Cash', null],
-    ];
-    for (const [vno, bId, dt, cat, vend, amt, mode, bankId] of expSeed) {
-      const eid = run(
-        `INSERT INTO expenses (voucher_no, branch_id, expense_date, category, vendor_name, amount, payment_mode, bank_account_id, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Approved')`,
-        vno, bId, dt, cat, vend, amt, mode, bankId,
-      ).lastInsertRowid;
-      const b = bankId ? get<{ bank_name: string }>('SELECT bank_name FROM bank_accounts WHERE id=?', bankId) : undefined;
-      postAccountingEntry({
-        entryNo: `HE-VCH-${vno}`, branchId: bId, entryDate: dt, voucherType: 'Expense',
-        debitAccount: `Expense - ${cat}`, creditAccount: b ? bankAccountLabel(bankId!, b.bank_name) : 'Cash in Hand',
-        bankAccountId: bankId, paymentMode: mode, amount: amt, narration: `${vno}: ${cat} (${vend})`, refType: 'expense', refId: eid, refNo: vno,
-      });
-    }
-
-    // Follow-up
-    run(
-      `INSERT INTO customer_followups (customer_id, branch_id, quotation_id, followup_date, followup_time, mode, summary, status, assigned_to)
-       VALUES (?, ?, ?, ?, '11:30', 'Call', 'Confirm dispatch date for HE-Q/2026-27/12/4090', 'Pending', 'Parbej Musharof')`,
-      arEntId, nagaonId, q1Id, new Date().toISOString().slice(0, 10),
-    );
-
-    // Solar Project & PM Surya Ghar
-    run(
-      `INSERT INTO solar_projects (project_code, branch_id, customer_id, capacity_kw, system_type, panel_brand, inverter_brand, survey_date, install_start_date, team_lead, status, contract_value, paid_amount, warranty_panel_yrs, warranty_inverter_yrs)
-       VALUES ('PRJ-2026-001', ?, ?, 3, 'On-Grid', 'Eastman', 'Eastman', '2026-10-05', '2026-10-15', 'Bikash Kalita', 'Installation In Progress', 104500, 75000, 25, 5)`,
-      jalukbariId, kamrupHomeId,
-    );
-    run(
-      `INSERT INTO pm_surya_ghar (branch_id, customer_id, consumer_no, application_no, discom, vendor_name, sanctioned_kw, loan_applied, loan_bank, loan_amount, loan_status, subsidy_amount, subsidy_status, installation_status, inspection_status, payment_status)
-       VALUES (?, ?, '051000012345', 'PMSG-AS-2026-00412', 'APDCL', 'Hussain Enterprise', 3, 1, 'SBI', 120000, 'Sanctioned', 78000, 'Eligible', 'Scheduled', 'Pending', 'Partial')`,
-      jalukbariId, kamrupHomeId,
-    );
+    // Clean launch: 0 demo customers, 0 demo suppliers, 0 demo transactions.
+    // Users create real customers, suppliers, purchases, quotations, and invoices directly.
 
     // Employees
     const emps: Array<[string, number, string, string, string, string, number, number]> = [

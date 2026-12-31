@@ -122,8 +122,7 @@ export const SolarProjectsPage: React.FC<Props> = ({ branchId, branches, toast }
           <Field label="Install Date"><input type="date" className={inputCls} value={form.install_start_date} onChange={(e) => setForm({ ...form, install_start_date: e.target.value })} /></Field>
           <Field label="Team Lead"><input className={inputCls} value={form.team_lead} onChange={(e) => setForm({ ...form, team_lead: e.target.value })} /></Field>
           <Field label="Status"><select className={inputCls} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>{['Lead', 'Site Survey', 'Scheduled', 'In Progress', 'Completed'].map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
-          <Field label="Contract Value (₹)"><input type="number" className={inputCls} value={form.contract_value} onChange={(e) => setForm({ ...form, contract_value: Number(e.target.value) })} /></Field>
-          <Field label="Paid Amount (₹)"><input type="number" className={inputCls} value={form.paid_amount} onChange={(e) => setForm({ ...form, paid_amount: Number(e.target.value) })} /></Field>
+          <Field label="Contract Value (₹)" className="col-span-2"><input type="number" className={inputCls} value={form.contract_value} onChange={(e) => setForm({ ...form, contract_value: Number(e.target.value) })} /></Field>
           <Field label="Notes" className="col-span-2"><textarea rows={2} className={inputCls} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
           <div className="col-span-2 flex justify-end gap-2 pt-3"><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button variant="primary" onClick={() => void handleSave()}>Save</Button></div>
         </div>

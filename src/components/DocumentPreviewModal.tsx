@@ -138,8 +138,18 @@ export const DocumentPreviewModal: React.FC<Props> = ({
 
       {/* Scrollable A4 Document */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-8">
-        <div className="print-only-root mx-auto w-full max-w-[210mm] min-h-[297mm] bg-white text-slate-900 shadow-2xl p-[12mm] flex flex-col justify-between text-[11px] leading-snug">
-          <div>
+        <div className="print-only-root relative mx-auto w-full max-w-[210mm] min-h-[297mm] bg-white text-slate-900 shadow-2xl p-[12mm] flex flex-col justify-between text-[11px] leading-snug overflow-hidden">
+          {/* Light Hussain Enterprise Logo Watermark */}
+          <div className="pointer-events-none select-none absolute print:fixed inset-0 flex items-center justify-center z-0">
+            <img
+              src={logoUrl || '/assets/he-logo.jpg'}
+              alt=""
+              aria-hidden="true"
+              className="w-[105mm] max-w-[70%] h-auto object-contain opacity-[0.07]"
+            />
+          </div>
+
+          <div className="relative z-10">
             {/* Header */}
             <div className="flex items-start justify-between gap-4 pb-3">
               <img
@@ -387,7 +397,7 @@ export const DocumentPreviewModal: React.FC<Props> = ({
           </div>
 
           {/* Signature & Footer */}
-          <div className="mt-8 pt-4">
+          <div className="relative z-10 mt-8 pt-4">
             <div className="flex justify-end mb-4">
               <div className="w-56 border border-slate-200 bg-slate-50 px-3 py-2 text-center">
                 <p className="text-[10px] font-bold text-slate-700">Authorised Signatory</p>

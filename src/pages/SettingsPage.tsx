@@ -11,7 +11,11 @@ import {
   UserPlus,
   Trash2,
   Users,
+  Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
+import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
 import type { AuthUser, BankAccount, Branch } from '../types';
 import { apiDownloadBlob, apiFetch } from '../lib/api';
 import { formatDateIN } from '../lib/format';
@@ -22,7 +26,7 @@ import {
   type CloudAdminRecord,
 } from '../lib/adminUsers';
 import { useFirebaseSync } from '../components/FirebaseSyncProvider';
-import { Button, Card, Field, SectionTitle, inputCls } from '../components/ui';
+import { Button, Card, Field, Modal, SectionTitle, inputCls } from '../components/ui';
 
 type SettingsTab = 'company' | 'users' | 'cloud' | 'recycle' | 'audit' | 'backup';
 
@@ -61,6 +65,7 @@ export const SettingsPage: React.FC<Props> = ({
   branches,
   initialTab = 'company',
   onSettingsChanged,
+  onBanksChanged,
   toast,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -74,6 +79,11 @@ export const SettingsPage: React.FC<Props> = ({
   const [empEmail, setEmpEmail] = useState('');
   const [empPassword, setEmpPassword] = useState('');
   const [creatingEmp, setCreatingEmp] = useState(false);
+  const [launchResetOpen, setLaunchResetOpen] = useState(false);
+  const [launchResetting, setLaunchResetting] = useState(false);
+  const [launchPassword, setLaunchPassword] = useState('');
+  const [showLaunchPassword, setShowLaunchPassword] = useState(false);
+  const [launchError, setLaunchError] = useState('');
 
   const fb = useFirebaseSync();
   const isOwner = fb.fbUser?.email?.toLowerCase() === OWNER_EMAIL;
@@ -486,8 +496,144 @@ export const SettingsPage: React.FC<Props> = ({
             <p className="text-xs text-slate-500">Download the production MySQL 8.0+ SQL schema covering all 38 ERP tables including Delivery Challans.</p>
             <Button variant="secondary" size="sm" onClick={() => void apiDownloadBlob('/api/mysql-schema', 'hussain_erp_mysql8.sql')}>Download MySQL Schema</Button>
           </Card>
+          <Card className="p-5 space-y-3 md:col-span-2 border-red-200 dark:border-red-900/60">
+            <h3 className="font-display text-sm font-bold flex items-center gap-2 text-red-600 dark:text-red-400"><Trash2 className="h-4 w-4" /> Launch Reset (Zero Stock, Customers &amp; Suppliers)</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Sets every product&apos;s stock to <strong>0</strong> and clears all existing customers, suppliers, quotations, invoices, challans, purchases, payments, and demo projects — then immediately syncs this clean state to Firebase Cloud so you can launch fresh. Product catalog, solar combos, branches, banks, users, and settings remain safe.
+            </p>
+            {isOwner ? (
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={launchResetting || fb.syncing}
+                onClick={() => {
+                  setLaunchPassword('');
+                  setLaunchError('');
+                  setShowLaunchPassword(false);
+                  setLaunchResetOpen(true);
+                }}
+              >
+                <Lock className="h-3.5 w-3.5" /> {launchResetting ? 'Resetting & syncing...' : 'Reset Demo Data for Launch'}
+              </Button>
+            ) : (
+              <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5" /> Only the Owner Admin ({OWNER_EMAIL}) can run Launch Reset with password verification.
+              </p>
+            )}
+          </Card>
         </div>
       )}
+
+      <Modal
+        open={launchResetOpen}
+        title="Confirm Launch Reset (Password Required)"
+        onClose={() => {
+          if (launchResetting) return;
+          setLaunchResetOpen(false);
+          setLaunchPassword('');
+          setLaunchError('');
+          setShowLaunchPassword(false);
+        }}
+      >
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (launchResetting) return;
+            void (async () => {
+              const trimmed = launchPassword.trim();
+              if (!trimmed) {
+                setLaunchError('Please enter your Admin password to continue.');
+                return;
+              }
+              if (!fb.fbUser || !fb.fbUser.email || !isOwner) {
+                setLaunchError(`Only the signed-in Owner Admin (${OWNER_EMAIL}) can perform Launch Reset.`);
+                return;
+              }
+              setLaunchResetting(true);
+              setLaunchError('');
+              try {
+                const credential = EmailAuthProvider.credential(fb.fbUser.email, launchPassword);
+                await reauthenticateWithCredential(fb.fbUser, credential);
+                await apiFetch('/api/admin/launch-reset', { method: 'POST' });
+                await fb.syncNow(true);
+                onBanksChanged();
+                setLaunchResetOpen(false);
+                setLaunchPassword('');
+                setShowLaunchPassword(false);
+                toast('success', 'Launch reset complete: stock is 0, customers & suppliers cleared, and synced to Firebase.');
+              } catch (err) {
+                const code = (err as { code?: string })?.code || '';
+                if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+                  setLaunchError('Incorrect Admin password. Launch Reset was blocked.');
+                } else if (code === 'auth/too-many-requests') {
+                  setLaunchError('Too many wrong attempts. Please wait a minute and try again.');
+                } else if (code === 'auth/network-request-failed') {
+                  setLaunchError('Network error while verifying password. Please check your internet connection.');
+                } else {
+                  setLaunchError((err as Error).message || 'Verification failed. Launch Reset was blocked.');
+                }
+              } finally {
+                setLaunchResetting(false);
+              }
+            })();
+          }}
+        >
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            This will set <strong>ALL stock to 0</strong> and permanently delete all current customers, suppliers, quotations, invoices, delivery challans, purchases, payments, and solar projects, then sync to Firebase. Product catalog, combos, branches, banks, and settings will be kept.
+          </p>
+
+          <Field label={`Admin Password (${fb.fbUser?.email || OWNER_EMAIL})`} required>
+            <div className="relative">
+              <input
+                type={showLaunchPassword ? 'text' : 'password'}
+                value={launchPassword}
+                onChange={(e) => {
+                  setLaunchPassword(e.target.value);
+                  if (launchError) setLaunchError('');
+                }}
+                placeholder="Enter Admin password"
+                autoComplete="current-password"
+                autoFocus
+                disabled={launchResetting}
+                className={`${inputCls} pr-9`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowLaunchPassword((v) => !v)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                aria-label={showLaunchPassword ? 'Hide password' : 'Show password'}
+              >
+                {showLaunchPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          </Field>
+
+          {launchError && (
+            <p className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+              {launchError}
+            </p>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              variant="secondary"
+              disabled={launchResetting}
+              onClick={() => {
+                setLaunchResetOpen(false);
+                setLaunchPassword('');
+                setLaunchError('');
+                setShowLaunchPassword(false);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger" disabled={launchResetting || !launchPassword.trim()}>
+              <Trash2 className="h-3.5 w-3.5" /> {launchResetting ? 'Verifying & Resetting...' : 'Verify & Reset for Launch'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

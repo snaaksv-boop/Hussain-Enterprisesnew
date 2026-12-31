@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { all, db, get, getAllSettings, run, setSetting, transaction } from '../db.ts';
+import { recalcBankBalance } from '../calc.ts';
 import { MYSQL_SCHEMA_SQL } from '../mysqlSchema.ts';
 import {
   MODULES,
@@ -408,6 +409,70 @@ adminRouter.post('/backup/restore', requirePermission('settings', 'delete'), (re
       }
     });
     logAudit({ user: req.user, module: 'settings', action: 'restore', summary: 'Restored ERP database from JSON backup' });
+    res.json({ ok: true });
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
+});
+
+adminRouter.post('/admin/launch-reset', requirePermission('settings', 'delete'), (req, res) => {
+  if (!req.user?.is_super_admin) {
+    res.status(403).json({ error: 'Only the Super Admin can run Launch Reset.' });
+    return;
+  }
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    transaction(() => {
+      // Zero all branch stock and clear stock history
+      run('UPDATE branch_stock SET qty = 0');
+      run('DELETE FROM stock_movements');
+
+      // Clear customer/supplier linked records and parties
+      const clearTables = [
+        'customer_followups',
+        'solar_projects',
+        'pm_surya_ghar',
+        'delivery_challan_items',
+        'delivery_challans',
+        'sales_returns',
+        'invoice_items',
+        'invoices',
+        'quotation_items',
+        'quotations',
+        'purchase_returns',
+        'purchase_items',
+        'purchases',
+        'payments',
+        'customers',
+        'suppliers',
+      ];
+      for (const t of clearTables) {
+        run(`DELETE FROM ${t}`);
+        try {
+          run(`DELETE FROM sqlite_sequence WHERE name = ?`, t);
+        } catch { /* ignore */ }
+      }
+
+      // Remove party/trade accounting entries and recalculate bank balances
+      run(
+        `DELETE FROM accounting_entries
+         WHERE party_type IN ('customer', 'supplier')
+            OR ref_type IN ('invoice', 'purchase', 'payment', 'sales_return', 'purchase_return')`,
+      );
+      const banks = all<{ id: number }>('SELECT id FROM bank_accounts');
+      for (const b of banks) recalcBankBalance(b.id);
+
+      // Reset trade document sequences for clean launch numbering
+      for (const seqKey of ['quote_seq', 'invoice_seq', 'challan_seq', 'purchase_seq', 'payment_seq', 'project_seq']) {
+        setSetting(seqKey, '1');
+      }
+    });
+    logAudit({
+      user: req.user,
+      module: 'settings',
+      action: 'launch_reset',
+      summary: 'Reset all stock to 0 and cleared customers, suppliers, and demo transactions for launch',
+    });
     res.json({ ok: true });
   } finally {
     db.exec('PRAGMA foreign_keys = ON;');

@@ -172,7 +172,6 @@ export const QuotationsPage: React.FC<Props> = ({
                   <th className="px-4 py-3 text-left font-semibold">Customer</th>
                   <th className="px-4 py-3 text-left font-semibold">Branch</th>
                   <th className="px-4 py-3 text-right font-semibold">Total</th>
-                  <th className="px-4 py-3 text-right font-semibold">Advance</th>
                   <th className="px-4 py-3 text-left font-semibold">Status</th>
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
@@ -185,7 +184,6 @@ export const QuotationsPage: React.FC<Props> = ({
                     <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">{q.customer_name}</td>
                     <td className="px-4 py-3 text-slate-500">{q.branch_code}</td>
                     <td className="px-4 py-3 text-right font-semibold tabular-nums">{formatINR(q.grand_total)}</td>
-                    <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-300 tabular-nums">{formatINR(q.advance_amount)}</td>
                     <td className="px-4 py-3"><StatusText status={q.status} /></td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">

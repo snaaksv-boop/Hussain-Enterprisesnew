@@ -51,6 +51,16 @@ const META_KEYS = {
 
 let sqlDb: Database | null = null;
 let initPromise: Promise<Database> | null = null;
+let sqlModulePromise: ReturnType<typeof initSqlJs> | null = null;
+
+function getSqlModule() {
+  if (!sqlModulePromise) {
+    sqlModulePromise = initSqlJs({
+      locateFile: () => '/sql-wasm.wasm',
+    });
+  }
+  return sqlModulePromise;
+}
 
 function requireDb(): Database {
   if (!sqlDb) {
@@ -88,9 +98,7 @@ export async function initBrowserDb(): Promise<Database> {
   if (sqlDb) return sqlDb;
   if (!initPromise) {
     initPromise = (async () => {
-      const SQL = await initSqlJs({
-        locateFile: () => '/sql-wasm.wasm',
-      });
+      const SQL = await getSqlModule();
       const instance = new SQL.Database();
       instance.exec('PRAGMA foreign_keys = ON;');
       instance.exec(ERP_SCHEMA_SQL);
@@ -99,6 +107,29 @@ export async function initBrowserDb(): Promise<Database> {
     })();
   }
   return initPromise;
+}
+
+export function exportBrowserDbBytes(): Uint8Array | null {
+  if (!sqlDb) return null;
+  try {
+    return sqlDb.export();
+  } catch {
+    return null;
+  }
+}
+
+export async function loadBrowserDbBytes(bytes: Uint8Array): Promise<Database> {
+  const SQL = await getSqlModule();
+  const prev = sqlDb;
+  const instance = new SQL.Database(bytes);
+  instance.exec('PRAGMA foreign_keys = ON;');
+  instance.exec(ERP_SCHEMA_SQL);
+  sqlDb = instance;
+  initPromise = Promise.resolve(instance);
+  if (prev) {
+    try { prev.close(); } catch { /* ignore */ }
+  }
+  return instance;
 }
 
 export function resetBrowserDb(): void {

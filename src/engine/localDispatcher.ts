@@ -1,9 +1,11 @@
 import {
   ackSyncChecksumsLocal,
+  exportBrowserDbBytes,
   exportSyncTablesLocal,
   getLocalSyncStatusSnapshot,
   importSyncTablesLocal,
   initBrowserDb,
+  loadBrowserDbBytes,
   markSyncMutation,
   resetBrowserDb,
 } from './browserDb';
@@ -48,6 +50,15 @@ export function seedDefaultErpData(): void {
 
 export function wipeAndResetEngine(): void {
   resetBrowserDb();
+}
+
+export function exportEngineSnapshot(): Uint8Array | null {
+  return exportBrowserDbBytes();
+}
+
+export async function restoreEngineSnapshot(bytes: Uint8Array): Promise<void> {
+  await loadBrowserDbBytes(bytes);
+  booted = true;
 }
 
 export function bindGoogleUserToErp(params: { name: string; email: string }): AuthUser {

@@ -57,6 +57,18 @@ interface ExportResponse {
   tables: ExportedTable[];
 }
 
+export function getCloudUpdatedAtMs(meta: CloudWorkspaceMeta | null | undefined): number {
+  if (!meta?.updatedAt) return 0;
+  try {
+    if (typeof meta.updatedAt.toDate === 'function') {
+      return meta.updatedAt.toDate().getTime();
+    }
+    const maybeSeconds = (meta.updatedAt as unknown as { seconds?: number }).seconds;
+    if (typeof maybeSeconds === 'number') return maybeSeconds * 1000;
+  } catch { /* ignore */ }
+  return 0;
+}
+
 export async function getCloudWorkspaceMeta(): Promise<CloudWorkspaceMeta | null> {
   const path = `erp_workspaces/${WORKSPACE_ID}`;
   try {
@@ -171,106 +183,117 @@ export async function pushToFirebase(params: {
   const ackChecksums: Record<string, string> = {};
   let syncedTables = 0;
   let skippedTables = 0;
+  let completed = 0;
+  const total = exported.tables.length;
 
-  for (let idx = 0; idx < exported.tables.length; idx += 1) {
-    const tbl = exported.tables[idx];
-    const manifestPath = `${wsPath}/tables/${tbl.tableName}`;
-    const manifestRef = doc(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tbl.tableName);
-
-    let prevManifest: { checksum?: string; chunkCount?: number } | null = null;
-    try {
-      const mSnap = await getDoc(manifestRef);
-      if (mSnap.exists()) {
-        prevManifest = mSnap.data() as { checksum?: string; chunkCount?: number };
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, manifestPath);
-    }
-
-    // Skip identical table writes to preserve Firestore daily quota
-    if (prevManifest && prevManifest.checksum === tbl.checksum && onlyDirty) {
-      ackChecksums[tbl.tableName] = tbl.checksum;
-      skippedTables += 1;
-      continue;
-    }
-
-    onProgress?.(`Syncing ${tbl.tableName} (${idx + 1}/${exported.tables.length})...`);
-
-    const chunks: Record<string, string | number | boolean | null>[][] = [];
-    for (let i = 0; i < tbl.rows.length; i += CHUNK_SIZE) {
-      chunks.push(tbl.rows.slice(i, i + CHUNK_SIZE).map(sanitizeRowForFirestore));
-    }
-
-    const prevChunkCount = Math.max(0, Number(prevManifest?.chunkCount) || 0);
-
-    for (let ci = 0; ci < chunks.length; ci += 1) {
-      const chunkId = `chunk_${ci}`;
-      const chunkPath = `${manifestPath}/chunks/${chunkId}`;
-      const chunkRef = doc(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tbl.tableName, 'chunks', chunkId);
-      const chunkRows = chunks[ci];
-
+  // Fetch all table manifests in parallel
+  const manifests = await Promise.all(
+    exported.tables.map(async (tbl) => {
+      const manifestPath = `${wsPath}/tables/${tbl.tableName}`;
+      const manifestRef = doc(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tbl.tableName);
+      let prevManifest: { checksum?: string; chunkCount?: number } | null = null;
       try {
-        if (ci < prevChunkCount) {
-          await updateDoc(chunkRef, {
-            rowCount: chunkRows.length,
-            rows: chunkRows,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(chunkRef, {
-            ownerId: workspaceOwnerId,
-            workspaceId: WORKSPACE_ID,
-            tableName: tbl.tableName,
-            chunkIndex: ci,
-            rowCount: chunkRows.length,
-            rows: chunkRows,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        const mSnap = await getDoc(manifestRef);
+        if (mSnap.exists()) {
+          prevManifest = mSnap.data() as { checksum?: string; chunkCount?: number };
         }
       } catch (err) {
-        handleFirestoreError(err, ci < prevChunkCount ? OperationType.UPDATE : OperationType.CREATE, chunkPath);
+        handleFirestoreError(err, OperationType.GET, manifestPath);
       }
-    }
+      return { tbl, manifestPath, manifestRef, prevManifest };
+    }),
+  );
 
-    // Clean up obsolete chunks if table shrank
-    for (let ci = chunks.length; ci < prevChunkCount; ci += 1) {
-      const chunkId = `chunk_${ci}`;
-      const chunkPath = `${manifestPath}/chunks/${chunkId}`;
-      try {
-        await deleteDoc(doc(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tbl.tableName, 'chunks', chunkId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, chunkPath);
-      }
-    }
+  // Write changed tables in parallel batches
+  const WRITE_BATCH = 6;
+  for (let start = 0; start < manifests.length; start += WRITE_BATCH) {
+    const batch = manifests.slice(start, start + WRITE_BATCH);
+    await Promise.all(
+      batch.map(async ({ tbl, manifestPath, manifestRef, prevManifest }) => {
+        if (prevManifest && prevManifest.checksum === tbl.checksum && onlyDirty) {
+          ackChecksums[tbl.tableName] = tbl.checksum;
+          skippedTables += 1;
+          completed += 1;
+          return;
+        }
 
-    // Write or update table manifest
-    try {
-      if (prevManifest) {
-        await updateDoc(manifestRef, {
-          chunkCount: chunks.length,
-          rowCount: tbl.rowCount,
-          checksum: tbl.checksum,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(manifestRef, {
-          ownerId: workspaceOwnerId,
-          workspaceId: WORKSPACE_ID,
-          tableName: tbl.tableName,
-          chunkCount: chunks.length,
-          rowCount: tbl.rowCount,
-          checksum: tbl.checksum,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (err) {
-      handleFirestoreError(err, prevManifest ? OperationType.UPDATE : OperationType.CREATE, manifestPath);
-    }
+        const chunks: Record<string, string | number | boolean | null>[][] = [];
+        for (let i = 0; i < tbl.rows.length; i += CHUNK_SIZE) {
+          chunks.push(tbl.rows.slice(i, i + CHUNK_SIZE).map(sanitizeRowForFirestore));
+        }
 
-    ackChecksums[tbl.tableName] = tbl.checksum;
-    syncedTables += 1;
+        const prevChunkCount = Math.max(0, Number(prevManifest?.chunkCount) || 0);
+
+        await Promise.all([
+          ...chunks.map(async (chunkRows, ci) => {
+            const chunkId = `chunk_${ci}`;
+            const chunkPath = `${manifestPath}/chunks/${chunkId}`;
+            const chunkRef = doc(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tbl.tableName, 'chunks', chunkId);
+            try {
+              if (ci < prevChunkCount) {
+                await updateDoc(chunkRef, {
+                  rowCount: chunkRows.length,
+                  rows: chunkRows,
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                await setDoc(chunkRef, {
+                  ownerId: workspaceOwnerId,
+                  workspaceId: WORKSPACE_ID,
+                  tableName: tbl.tableName,
+                  chunkIndex: ci,
+                  rowCount: chunkRows.length,
+                  rows: chunkRows,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            } catch (err) {
+              handleFirestoreError(err, ci < prevChunkCount ? OperationType.UPDATE : OperationType.CREATE, chunkPath);
+            }
+          }),
+          ...Array.from({ length: Math.max(0, prevChunkCount - chunks.length) }, async (_, offset) => {
+            const ci = chunks.length + offset;
+            const chunkId = `chunk_${ci}`;
+            const chunkPath = `${manifestPath}/chunks/${chunkId}`;
+            try {
+              await deleteDoc(doc(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tbl.tableName, 'chunks', chunkId));
+            } catch (err) {
+              handleFirestoreError(err, OperationType.DELETE, chunkPath);
+            }
+          }),
+        ]);
+
+        try {
+          if (prevManifest) {
+            await updateDoc(manifestRef, {
+              chunkCount: chunks.length,
+              rowCount: tbl.rowCount,
+              checksum: tbl.checksum,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(manifestRef, {
+              ownerId: workspaceOwnerId,
+              workspaceId: WORKSPACE_ID,
+              tableName: tbl.tableName,
+              chunkCount: chunks.length,
+              rowCount: tbl.rowCount,
+              checksum: tbl.checksum,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          handleFirestoreError(err, prevManifest ? OperationType.UPDATE : OperationType.CREATE, manifestPath);
+        }
+
+        ackChecksums[tbl.tableName] = tbl.checksum;
+        syncedTables += 1;
+        completed += 1;
+        onProgress?.(`Syncing cloud data (${completed}/${total})...`);
+      }),
+    );
   }
 
   // Update workspace metadata doc with latest counts and version
@@ -308,6 +331,7 @@ export async function pushToFirebase(params: {
 }
 
 export async function restoreFromFirebase(params: {
+  existingMeta?: CloudWorkspaceMeta | null;
   onProgress?: (msg: string) => void;
 }): Promise<{
   restored: boolean;
@@ -315,12 +339,13 @@ export async function restoreFromFirebase(params: {
   restoredTables?: number;
   restoredRows?: number;
   dataVersion?: number;
+  cloudUpdatedAtMs?: number;
   syncedAt?: string;
 }> {
-  const { onProgress } = params;
+  const { existingMeta, onProgress } = params;
   onProgress?.('Checking Firebase cloud backup...');
 
-  const wsMeta = await getCloudWorkspaceMeta();
+  const wsMeta = existingMeta !== undefined ? existingMeta : await getCloudWorkspaceMeta();
   if (!wsMeta) {
     return { restored: false, reason: 'empty_cloud' };
   }
@@ -339,37 +364,58 @@ export async function restoreFromFirebase(params: {
   }
 
   const tablesPayload: Record<string, Record<string, unknown>[]> = {};
+  const nonEmptyDocs: Array<{ tableName: string; chunkCount: number }> = [];
 
-  for (let i = 0; i < tableDocs.length; i += 1) {
-    const tDoc = tableDocs[i];
-    const tData = tDoc.data() as { tableName: string; chunkCount: number };
+  for (const tDoc of tableDocs) {
+    const tData = tDoc.data() as { tableName?: string; chunkCount?: number; rowCount?: number };
     const tableName = tData.tableName || tDoc.id;
-    onProgress?.(`Downloading ${tableName} (${i + 1}/${tableDocs.length})...`);
-
-    const chunksPath = `${tablesPath}/${tableName}/chunks`;
-    let chunkDocs;
-    try {
-      const cSnap = await getDocs(
-        query(collection(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tableName, 'chunks'), limit(200)),
-      );
-      chunkDocs = cSnap.docs
-        .map((d) => d.data() as { chunkIndex: number; rows: Record<string, unknown>[] })
-        .sort((a, b) => (a.chunkIndex || 0) - (b.chunkIndex || 0));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, chunksPath);
+    const chunkCount = Number(tData.chunkCount ?? -1);
+    const rowCount = Number(tData.rowCount ?? -1);
+    // Skip empty tables completely — saves Firestore reads AND load time
+    if (chunkCount === 0 || rowCount === 0) {
+      tablesPayload[tableName] = [];
+    } else {
+      nonEmptyDocs.push({ tableName, chunkCount });
     }
-
-    const rows: Record<string, unknown>[] = [];
-    for (const ch of chunkDocs) {
-      if (Array.isArray(ch.rows)) {
-        rows.push(...ch.rows);
-      }
-    }
-    tablesPayload[tableName] = rows;
   }
 
-  onProgress?.('Restoring records into ERP database...');
-  const syncedAt = wsMeta.updatedAt?.toDate ? wsMeta.updatedAt.toDate().toISOString() : new Date().toISOString();
+  let doneCount = 0;
+  const totalToFetch = nonEmptyDocs.length;
+  if (totalToFetch > 0) {
+    onProgress?.(`Loading cloud data (0/${totalToFetch})...`);
+  }
+
+  // Fetch all non-empty table chunk collections in parallel over HTTP/2
+  await Promise.all(
+    nonEmptyDocs.map(async ({ tableName }) => {
+      const chunksPath = `${tablesPath}/${tableName}/chunks`;
+      let chunkDocs;
+      try {
+        const cSnap = await getDocs(
+          query(collection(db, 'erp_workspaces', WORKSPACE_ID, 'tables', tableName, 'chunks'), limit(200)),
+        );
+        chunkDocs = cSnap.docs
+          .map((d) => d.data() as { chunkIndex: number; rows: Record<string, unknown>[] })
+          .sort((a, b) => (a.chunkIndex || 0) - (b.chunkIndex || 0));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, chunksPath);
+      }
+
+      const rows: Record<string, unknown>[] = [];
+      for (const ch of chunkDocs) {
+        if (Array.isArray(ch.rows)) {
+          rows.push(...ch.rows);
+        }
+      }
+      tablesPayload[tableName] = rows;
+      doneCount += 1;
+      onProgress?.(`Loading cloud data (${doneCount}/${totalToFetch})...`);
+    }),
+  );
+
+  onProgress?.('Opening ERP workspace...');
+  const cloudUpdatedAtMs = getCloudUpdatedAtMs(wsMeta);
+  const syncedAt = cloudUpdatedAtMs ? new Date(cloudUpdatedAtMs).toISOString() : new Date().toISOString();
   const res = await apiFetch<{
     ok: boolean;
     restored_tables: number;
@@ -388,6 +434,7 @@ export async function restoreFromFirebase(params: {
     restoredTables: res.restored_tables,
     restoredRows: res.restored_rows,
     dataVersion: wsMeta.dataVersion,
+    cloudUpdatedAtMs,
     syncedAt,
   };
 }

@@ -1,20 +1,44 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Pencil, BookOpen, MessageCircle, Search, PhoneCall, CheckCircle2 } from 'lucide-react';
-import type { AuthUser, Branch, Customer } from '../types';
+import { Plus, Pencil, BookOpen, MessageCircle, Search, PhoneCall, CheckCircle2, CreditCard, Trash2 } from 'lucide-react';
+import type { AuthUser, BankAccount, Branch, Customer } from '../types';
 import { apiFetch } from '../lib/api';
 import { cleanPhoneForWhatsApp, formatDateIN, formatINR, todayISO } from '../lib/format';
-import { downloadTablePdf } from '../lib/pdf';
-import { Button, Card, Field, Modal, SectionTitle, SlideOver, StatusText, inputCls } from '../components/ui';
+import { buildLedgerPdf } from '../lib/pdf';
+import { Button, Card, ConfirmModal, Field, Modal, SectionTitle, SlideOver, StatusText, inputCls } from '../components/ui';
 
 interface Props {
   user: AuthUser;
   branchId: string;
   branches: Branch[];
   companyName: string;
+  settings?: Record<string, string>;
+  logoUrl?: string | null;
+  banks?: BankAccount[];
+  onBanksChanged?: () => void;
   toast: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
-export const CustomersPage: React.FC<Props> = ({ branchId, branches, companyName, toast }) => {
+interface CustomerLedgerInvoice {
+  id: number;
+  invoice_no: string;
+  invoice_date: string;
+  grand_total: number;
+  paid_amount: number;
+  balance_amount: number;
+  status: string;
+}
+
+interface CustomerLedgerResponse {
+  customer: Customer;
+  ledger: Array<{ date: string; ref: string; type: string; particulars: string; debit: number; credit: number; balance: number }>;
+  closing_balance: number;
+  total_billed?: number;
+  total_received?: number;
+  total_returns?: number;
+  invoices?: CustomerLedgerInvoice[];
+}
+
+export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, companyName, settings, logoUrl, banks = [], onBanksChanged, toast }) => {
   const [tab, setTab] = useState<'customers' | 'followups'>('customers');
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [followups, setFollowups] = useState<Array<{ id: number; customer_name: string; customer_phone: string; followup_date: string; followup_time: string; mode: string; summary: string; status: string; assigned_to: string }>>([]);
@@ -24,7 +48,19 @@ export const CustomersPage: React.FC<Props> = ({ branchId, branches, companyName
   const [editing, setEditing] = useState<Customer | null>(null);
   const [form, setForm] = useState({ branch_id: branches[0]?.id || 1, name: '', company_name: '', phone: '', email: '', address: '', city: '', gstin: '', category: 'Retail', opening_balance: 0, notes: '' });
 
-  const [ledgerData, setLedgerData] = useState<{ customer: Customer; ledger: Array<{ date: string; ref: string; type: string; particulars: string; debit: number; credit: number; balance: number }>; closing_balance: number } | null>(null);
+  const [ledgerData, setLedgerData] = useState<CustomerLedgerResponse | null>(null);
+  const [payOpen, setPayOpen] = useState(false);
+  const [payInvoiceId, setPayInvoiceId] = useState('');
+  const [payAmount, setPayAmount] = useState('');
+  const [payDate, setPayDate] = useState(todayISO());
+  const [payMode, setPayMode] = useState('UPI');
+  const [payBankId, setPayBankId] = useState('');
+  const [payRef, setPayRef] = useState('');
+  const [payRemarks, setPayRemarks] = useState('');
+  const [paySaving, setPaySaving] = useState(false);
+
+  const canDelete = user.is_super_admin || Boolean(user.permissions?.customers?.delete);
+  const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
 
   const [fuOpen, setFuOpen] = useState(false);
   const [fuForm, setFuForm] = useState({ customer_id: 0, followup_date: todayISO(), followup_time: '11:00', mode: 'Call', summary: '' });
@@ -67,12 +103,84 @@ export const CustomersPage: React.FC<Props> = ({ branchId, branches, companyName
     }
   };
 
-  const openLedger = async (id: number) => {
+  const handleDeleteCustomer = async () => {
+    if (!deleteTarget) return;
     try {
-      const res = await apiFetch<NonNullable<typeof ledgerData>>(`/api/customers/${id}/ledger`);
-      setLedgerData(res);
+      await apiFetch(`/api/customers/${deleteTarget.id}`, { method: 'DELETE' });
+      toast('success', `Customer "${deleteTarget.name}" moved to Recycle Bin.`);
+      if (ledgerData?.customer.id === deleteTarget.id) setLedgerData(null);
+      setDeleteTarget(null);
+      void load();
     } catch (err) {
       toast('error', (err as Error).message);
+    }
+  };
+
+  const openLedger = async (id: number, resetPay = true) => {
+    try {
+      const res = await apiFetch<CustomerLedgerResponse>(`/api/customers/${id}/ledger`);
+      setLedgerData(res);
+      if (resetPay) {
+        setPayOpen(false);
+        setPayInvoiceId('');
+        setPayAmount(res.closing_balance > 0 ? String(res.closing_balance) : '');
+        setPayDate(todayISO());
+        setPayMode('UPI');
+        setPayBankId(banks[0] ? String(banks[0].id) : '');
+        setPayRef('');
+        setPayRemarks('');
+      }
+    } catch (err) {
+      toast('error', (err as Error).message);
+    }
+  };
+
+  const handleReceivePayment = async () => {
+    if (!ledgerData) return;
+    const amt = Number(payAmount);
+    if (!amt || amt <= 0) {
+      toast('error', 'Enter a valid payment amount.');
+      return;
+    }
+    const selectedInv = (ledgerData.invoices || []).find((i) => String(i.id) === payInvoiceId);
+    setPaySaving(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; allocated?: Array<{ ref_no: string; amount: number }> }>('/api/payments', {
+        method: 'POST',
+        body: {
+          branch_id: ledgerData.customer.branch_id,
+          direction: 'in',
+          party_type: 'customer',
+          party_id: ledgerData.customer.id,
+          party_name: ledgerData.customer.name,
+          invoice_id: selectedInv ? selectedInv.id : null,
+          ref_no: payRef.trim() || (selectedInv ? selectedInv.invoice_no : ''),
+          payment_date: payDate || todayISO(),
+          remarks: payRemarks.trim() || (selectedInv ? `Payment received against ${selectedInv.invoice_no}` : 'Payment Received (On Account)'),
+          splits: [
+            {
+              mode: payMode,
+              amount: amt,
+              bank_account_id: payMode !== 'Cash' && payBankId ? Number(payBankId) : null,
+              transaction_id: payRef.trim(),
+            },
+          ],
+        },
+      });
+      const adjList = res.allocated || [];
+      if (!selectedInv && adjList.length > 0) {
+        toast('success', `Payment received & auto-adjusted against ${adjList.map((a) => a.ref_no).join(', ')}.`);
+      } else {
+        toast('success', 'Payment received & ledger updated.');
+      }
+      setPayOpen(false);
+      await openLedger(ledgerData.customer.id, true);
+      void load();
+      onBanksChanged?.();
+    } catch (err) {
+      toast('error', (err as Error).message);
+    } finally {
+      setPaySaving(false);
     }
   };
 
@@ -156,6 +264,11 @@ export const CustomersPage: React.FC<Props> = ({ branchId, branches, companyName
                           <Button variant="ghost" size="sm" onClick={() => void openLedger(c.id)} title="Ledger"><BookOpen className="h-3.5 w-3.5 text-[#2563EB]" /></Button>
                           {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" className="p-1.5 text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg" title="WhatsApp"><MessageCircle className="h-3.5 w-3.5" /></a>}
                           <Button variant="ghost" size="sm" onClick={() => openEdit(c)} title="Edit"><Pencil className="h-3.5 w-3.5" /></Button>
+                          {canDelete && (
+                            <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(c)} title="Delete Customer">
+                              <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -213,23 +326,166 @@ export const CustomersPage: React.FC<Props> = ({ branchId, branches, companyName
         </div>
       </SlideOver>
 
-      <Modal open={Boolean(ledgerData)} wide title={`Customer Ledger · ${ledgerData?.customer.name}`} onClose={() => setLedgerData(null)}>
+      <Modal open={Boolean(ledgerData)} wide title={`Customer Ledger · ${ledgerData?.customer.name}`} onClose={() => { setLedgerData(null); setPayOpen(false); }}>
         {ledgerData && (
           <div className="space-y-3">
-            <div className="flex justify-between items-center text-xs">
-              <span className="font-semibold">Closing Balance: <span className="text-[#2563EB] tabular-nums">{formatINR(ledgerData.closing_balance)}</span></span>
-              <Button variant="secondary" size="sm" onClick={() => downloadTablePdf(`Ledger - ${ledgerData.customer.name}`, ['date', 'ref', 'type', 'particulars', 'debit', 'credit', 'balance'], ledgerData.ledger as unknown as Record<string, unknown>[], companyName)}>Export PDF</Button>
+            {(() => {
+              const hasOpening = Math.abs(Number(ledgerData.customer.opening_balance) || 0) > 0.005;
+              return (
+                <div className={`grid gap-2 text-xs ${hasOpening ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
+                  {hasOpening && (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-2.5">
+                      <p className="text-[10px] text-slate-500">Opening Balance</p>
+                      <p className="font-bold text-slate-700 dark:text-slate-200 tabular-nums mt-0.5">{formatINR(Number(ledgerData.customer.opening_balance) || 0)}</p>
+                    </div>
+                  )}
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-2.5">
+                    <p className="text-[10px] text-slate-500">Total Purchased</p>
+                    <p className="font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">{formatINR(ledgerData.total_billed ?? 0)}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-emerald-50/60 dark:bg-emerald-950/30 p-2.5">
+                    <p className="text-[10px] text-emerald-700 dark:text-emerald-400">Total Received</p>
+                    <p className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">{formatINR(ledgerData.total_received ?? 0)}</p>
+                  </div>
+                  <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-2.5">
+                    <p className="text-[10px] text-[#2563EB]">Closing Balance</p>
+                    <p className="font-bold text-[#2563EB] tabular-nums mt-0.5">{formatINR(ledgerData.closing_balance)}</p>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
+              <Button
+                variant={payOpen ? 'secondary' : 'primary'}
+                size="sm"
+                onClick={() => {
+                  if (!payOpen) {
+                    setPayAmount(ledgerData.closing_balance > 0 ? String(ledgerData.closing_balance) : '');
+                    setPayBankId(banks[0] ? String(banks[0].id) : '');
+                  }
+                  setPayOpen((v) => !v);
+                }}
+              >
+                <CreditCard className="h-3.5 w-3.5" /> {payOpen ? 'Hide Payment Form' : 'Receive Payment'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  void buildLedgerPdf({
+                    partyType: 'customer',
+                    partyName: ledgerData.customer.name,
+                    partyPhone: ledgerData.customer.phone,
+                    partyAddress: [ledgerData.customer.address, ledgerData.customer.city].filter(Boolean).join(', '),
+                    partyGstin: ledgerData.customer.gstin,
+                    openingBalance: Number(ledgerData.customer.opening_balance) || 0,
+                    totalBilledOrPurchased: ledgerData.total_billed ?? 0,
+                    totalPaidOrReceived: ledgerData.total_received ?? 0,
+                    totalReturns: ledgerData.total_returns ?? 0,
+                    closingBalance: ledgerData.closing_balance,
+                    rows: ledgerData.ledger,
+                    settings: settings || { company_name: companyName },
+                    printedBy: user.name,
+                    logoUrl,
+                  }).then((pdf) => {
+                    pdf.save(`ledger_${ledgerData.customer.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.pdf`);
+                    toast('success', 'Customer ledger PDF downloaded.');
+                  }).catch((err: Error) => toast('error', err.message));
+                }}
+              >
+                Export PDF
+              </Button>
             </div>
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500">
-                <tr><th className="px-3 py-2 text-left">Date</th><th className="px-3 py-2 text-left">Ref</th><th className="px-3 py-2 text-left">Particulars</th><th className="px-3 py-2 text-right">Debit</th><th className="px-3 py-2 text-right">Credit</th><th className="px-3 py-2 text-right">Balance</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
-                {ledgerData.ledger.map((l, i) => (
-                  <tr key={i}><td className="px-3 py-2">{formatDateIN(l.date)}</td><td className="px-3 py-2">{l.ref}</td><td className="px-3 py-2">{l.particulars}</td><td className="px-3 py-2 text-right">{l.debit ? formatINR(l.debit, false) : '—'}</td><td className="px-3 py-2 text-right">{l.credit ? formatINR(l.credit, false) : '—'}</td><td className="px-3 py-2 text-right font-semibold">{formatINR(l.balance, false)}</td></tr>
-                ))}
-              </tbody>
-            </table>
+
+            {payOpen && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-3">
+                <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">Receive Payment from {ledgerData.customer.name}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <Field label="Against Invoice (Optional)">
+                    <select
+                      className={inputCls}
+                      value={payInvoiceId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPayInvoiceId(val);
+                        const inv = (ledgerData.invoices || []).find((i) => String(i.id) === val);
+                        if (inv && inv.balance_amount > 0) setPayAmount(String(inv.balance_amount));
+                      }}
+                    >
+                      <option value="">On Account (Auto-adjust oldest invoice)</option>
+                      {(ledgerData.invoices || [])
+                        .filter((i) => i.balance_amount > 0.01)
+                        .map((i) => (
+                          <option key={i.id} value={String(i.id)}>
+                            {i.invoice_no} (Due: {formatINR(i.balance_amount, false)})
+                          </option>
+                        ))}
+                    </select>
+                  </Field>
+                  <Field label="Amount (₹)" required>
+                    <input type="number" min="0" step="0.01" className={inputCls} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="0.00" />
+                  </Field>
+                  <Field label="Date">
+                    <input type="date" className={inputCls} value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+                  </Field>
+                  <Field label="Payment Mode">
+                    <select className={inputCls} value={payMode} onChange={(e) => setPayMode(e.target.value)}>
+                      {['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Card'].map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </Field>
+                  {payMode !== 'Cash' && (
+                    <Field label="Bank Account">
+                      <select className={inputCls} value={payBankId} onChange={(e) => setPayBankId(e.target.value)}>
+                        <option value="">Select bank...</option>
+                        {banks.map((b) => <option key={b.id} value={String(b.id)}>{b.bank_name} ({b.account_no.slice(-4)})</option>)}
+                      </select>
+                    </Field>
+                  )}
+                  <Field label="Txn / Ref ID">
+                    <input className={inputCls} value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="UTR / Cheque / Ref" />
+                  </Field>
+                  <Field label="Remarks" className={payMode !== 'Cash' ? 'sm:col-span-3' : 'sm:col-span-2'}>
+                    <input className={inputCls} value={payRemarks} onChange={(e) => setPayRemarks(e.target.value)} placeholder="Optional payment note..." />
+                  </Field>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button variant="secondary" size="sm" onClick={() => setPayOpen(false)}>Cancel</Button>
+                  <Button variant="primary" size="sm" disabled={paySaving} onClick={() => void handleReceivePayment()}>
+                    {paySaving ? 'Saving...' : 'Save Payment Received'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-xs min-w-[640px]">
+                <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Date</th>
+                    <th className="px-3 py-2 text-left">Ref</th>
+                    <th className="px-3 py-2 text-left">Particulars (Purchases & Payments)</th>
+                    <th className="px-3 py-2 text-right">Debit</th>
+                    <th className="px-3 py-2 text-right">Credit</th>
+                    <th className="px-3 py-2 text-right">Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
+                  {ledgerData.ledger.length === 0 ? (
+                    <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">No ledger transactions yet.</td></tr>
+                  ) : ledgerData.ledger.map((l, i) => (
+                    <tr key={i} className={l.type === 'Payment' ? 'bg-emerald-50/30 dark:bg-emerald-950/10' : ''}>
+                      <td className="px-3 py-2 whitespace-nowrap">{formatDateIN(l.date)}</td>
+                      <td className="px-3 py-2 whitespace-nowrap font-medium">{l.ref}</td>
+                      <td className="px-3 py-2 max-w-[300px]">{l.particulars}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">{l.debit ? formatINR(l.debit, false) : '—'}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap text-emerald-700 dark:text-emerald-400">{l.credit ? formatINR(l.credit, false) : '—'}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap font-semibold">{formatINR(l.balance, false)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </Modal>
@@ -246,6 +502,15 @@ export const CustomersPage: React.FC<Props> = ({ branchId, branches, companyName
           <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setFuOpen(false)}>Cancel</Button><Button variant="primary" onClick={() => void saveFollowup()}>Save</Button></div>
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Delete Customer"
+        message={`Move customer "${deleteTarget?.name || ''}" to the Recycle Bin? Only users with Delete permission can perform this action, and it can be restored later from Settings → Recycle Bin.`}
+        confirmLabel="Delete Customer"
+        onConfirm={() => void handleDeleteCustomer()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 };

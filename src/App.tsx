@@ -14,10 +14,22 @@ import {
   bindGoogleUserToErp,
   clearErpUser,
   ensureEngineBooted,
+  exportEngineSnapshot,
+  restoreEngineSnapshot,
   seedDefaultErpData,
   wipeAndResetEngine,
 } from './engine/localDispatcher';
-import { pushToFirebase, restoreFromFirebase } from './lib/firebaseSync';
+import {
+  getCloudUpdatedAtMs,
+  getCloudWorkspaceMeta,
+  pushToFirebase,
+  restoreFromFirebase,
+} from './lib/firebaseSync';
+import {
+  clearCachedErpSnapshot,
+  readCachedErpSnapshot,
+  writeCachedErpSnapshot,
+} from './lib/erpCache';
 import { getQuotaHelpUrl, isQuotaExceededError } from './lib/firestoreErrors';
 import { AuthScreen } from './components/AuthScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -154,26 +166,84 @@ export default function App() {
       setQuotaError(false);
       setNeedsEmailVerification(false);
       try {
-        setBootMessage('Initializing ERP workspace...');
-        await ensureEngineBooted();
-        wipeAndResetEngine();
+        setBootMessage('Opening ERP workspace...');
+        const [, cached, cloudMeta] = await Promise.all([
+          ensureEngineBooted(),
+          readCachedErpSnapshot(),
+          getCloudWorkspaceMeta(),
+        ]);
 
-        setBootMessage('Loading saved data from Firebase Cloud...');
-        const rest = await restoreFromFirebase({ onProgress: setBootMessage });
+        if (isCancelled?.()) return;
 
-        if (!rest.restored) {
-          setBootMessage('Setting up initial Hussain Enterprises data...');
-          seedDefaultErpData();
-          bindGoogleUserToErp({
-            name: signedIn.displayName || 'Administrator',
-            email: signedIn.email || '',
-          });
-          setBootMessage('Saving initial data to Firebase Cloud...');
-          await pushToFirebase({
-            user: signedIn,
-            onlyDirty: false,
-            onProgress: setBootMessage,
-          });
+        const cloudUpdatedAtMs = getCloudUpdatedAtMs(cloudMeta);
+        const cacheMatchesCloud = Boolean(
+          cached &&
+            cached.uid === signedIn.uid &&
+            cloudMeta &&
+            cached.dataVersion === cloudMeta.dataVersion &&
+            cached.cloudUpdatedAtMs === cloudUpdatedAtMs &&
+            cloudUpdatedAtMs > 0,
+        );
+
+        let usedCache = false;
+        let restoredRows = 0;
+        let initializedNew = false;
+
+        if (cacheMatchesCloud && cached) {
+          await restoreEngineSnapshot(cached.bytes);
+          usedCache = true;
+        } else {
+          wipeAndResetEngine();
+          if (cloudMeta) {
+            const rest = await restoreFromFirebase({
+              existingMeta: cloudMeta,
+              onProgress: setBootMessage,
+            });
+            if (rest.restored) {
+              restoredRows = rest.restoredRows || 0;
+              const bytes = exportEngineSnapshot();
+              if (bytes) {
+                await writeCachedErpSnapshot({
+                  bytes,
+                  uid: signedIn.uid,
+                  email: signedIn.email || '',
+                  dataVersion: rest.dataVersion ?? 0,
+                  cloudUpdatedAtMs: rest.cloudUpdatedAtMs ?? 0,
+                  syncedAt: rest.syncedAt || new Date().toISOString(),
+                  savedAtMs: Date.now(),
+                });
+              }
+            }
+          }
+
+          if (!cloudMeta) {
+            setBootMessage('Setting up initial Hussain Enterprises data...');
+            seedDefaultErpData();
+            bindGoogleUserToErp({
+              name: signedIn.displayName || 'Administrator',
+              email: signedIn.email || '',
+            });
+            setBootMessage('Saving initial data to Firebase Cloud...');
+            const pushed = await pushToFirebase({
+              user: signedIn,
+              onlyDirty: false,
+              onProgress: setBootMessage,
+            });
+            initializedNew = true;
+            const freshMeta = await getCloudWorkspaceMeta();
+            const bytes = exportEngineSnapshot();
+            if (bytes) {
+              await writeCachedErpSnapshot({
+                bytes,
+                uid: signedIn.uid,
+                email: signedIn.email || '',
+                dataVersion: pushed.dataVersion,
+                cloudUpdatedAtMs: getCloudUpdatedAtMs(freshMeta),
+                syncedAt: pushed.syncedAt,
+                savedAtMs: Date.now(),
+              });
+            }
+          }
         }
 
         if (isCancelled?.()) return;
@@ -187,10 +257,10 @@ export default function App() {
         setActiveBranchId('all');
         setPage('dashboard');
         await Promise.all([refreshSettings(), refreshBranches(), refreshBanks()]);
-        if (rest.restored) {
-          toast('success', `Loaded ${rest.restoredRows} records from Firebase Cloud.`);
-        } else {
+        if (initializedNew) {
           toast('success', 'ERP initialized and backed up to Firebase Cloud.');
+        } else if (!usedCache && restoredRows > 0) {
+          toast('success', `Synced ${restoredRows} records from Firebase Cloud.`);
         }
       } catch (err) {
         if (isCancelled?.()) return;
@@ -326,6 +396,7 @@ export default function App() {
     try {
       await signOut(auth);
     } catch { /* ignore */ }
+    void clearCachedErpSnapshot();
     clearErpUser();
     setUser(null);
     setBootError('');
@@ -468,6 +539,8 @@ export default function App() {
                 branchId={activeBranchId}
                 branches={branches}
                 banks={banks}
+                settings={settings}
+                logoUrl={logoUrl}
                 toast={toast}
               />
             )}
@@ -485,6 +558,10 @@ export default function App() {
                 branchId={activeBranchId}
                 branches={branches}
                 companyName={companyName}
+                settings={settings}
+                logoUrl={logoUrl}
+                banks={banks}
+                onBanksChanged={() => void refreshBanks()}
                 toast={toast}
               />
             )}
@@ -494,6 +571,10 @@ export default function App() {
                 branchId={activeBranchId}
                 branches={branches}
                 companyName={companyName}
+                settings={settings}
+                logoUrl={logoUrl}
+                banks={banks}
+                onBanksChanged={() => void refreshBanks()}
                 toast={toast}
               />
             )}
@@ -503,6 +584,8 @@ export default function App() {
                 branchId={activeBranchId}
                 branches={branches}
                 banks={banks}
+                settings={settings}
+                logoUrl={logoUrl}
                 toast={toast}
               />
             )}

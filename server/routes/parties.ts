@@ -30,6 +30,8 @@ partiesRouter.get('/customers', requirePermission('customers', 'view'), (req, re
     `SELECT c.*, b.name AS branch_name,
             COALESCE((SELECT SUM(i.grand_total) FROM invoices i WHERE i.customer_id = c.id AND i.deleted_at IS NULL), 0) AS total_billed,
             COALESCE((SELECT SUM(i.balance_amount) FROM invoices i WHERE i.customer_id = c.id AND i.deleted_at IS NULL), 0) AS invoice_due,
+            COALESCE((SELECT SUM(CASE WHEN p.direction = 'in' THEN p.total_amount ELSE -p.total_amount END) FROM payments p WHERE p.party_type = 'customer' AND p.party_id = c.id AND p.deleted_at IS NULL), 0) AS total_received,
+            COALESCE((SELECT SUM(r.total_amount) FROM sales_returns r WHERE r.customer_id = c.id), 0) AS total_returns,
             COALESCE((SELECT COUNT(*) FROM quotations q WHERE q.customer_id = c.id AND q.deleted_at IS NULL), 0) AS quote_count,
             COALESCE((SELECT COUNT(*) FROM customer_followups f WHERE f.customer_id = c.id AND f.status = 'Pending'), 0) AS pending_followups
      FROM customers c
@@ -41,7 +43,12 @@ partiesRouter.get('/customers', requirePermission('customers', 'view'), (req, re
   res.json({
     customers: customers.map((c) => ({
       ...c,
-      outstanding: round2((Number(c.opening_balance) || 0) + (Number(c.invoice_due) || 0)),
+      outstanding: round2(
+        (Number(c.opening_balance) || 0) +
+          (Number(c.total_billed) || 0) -
+          (Number(c.total_received) || 0) -
+          (Number(c.total_returns) || 0),
+      ),
     })),
   });
 });
@@ -61,12 +68,25 @@ partiesRouter.get('/customers/:id/ledger', requirePermission('customers', 'view'
     'SELECT id, invoice_no, invoice_date, grand_total, paid_amount, balance_amount, status FROM invoices WHERE customer_id = ? AND deleted_at IS NULL ORDER BY invoice_date ASC, id ASC',
     id,
   );
+  const invItemsByInv = new Map<number, string[]>();
+  if (invoices.length > 0) {
+    const placeholders = invoices.map(() => '?').join(',');
+    const invItems = all<{ invoice_id: number; title: string; qty: number; unit: string }>(
+      `SELECT invoice_id, title, qty, unit FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`,
+      ...invoices.map((i) => i.id),
+    );
+    for (const it of invItems) {
+      const list = invItemsByInv.get(it.invoice_id) || [];
+      list.push(`${it.title} × ${it.qty}${it.unit ? ` ${it.unit}` : ''}`);
+      invItemsByInv.set(it.invoice_id, list);
+    }
+  }
   const quotations = all<{ id: number; quote_no: string; quote_date: string; grand_total: number; status: string }>(
     'SELECT id, quote_no, quote_date, grand_total, status FROM quotations WHERE customer_id = ? AND deleted_at IS NULL ORDER BY quote_date DESC, id DESC',
     id,
   );
-  const payments = all<{ id: number; receipt_no: string; payment_date: string; total_amount: number; ref_no: string; remarks: string }>(
-    `SELECT id, receipt_no, payment_date, total_amount, ref_no, remarks
+  const payments = all<{ id: number; receipt_no: string; payment_date: string; direction: string; invoice_id: number | null; total_amount: number; ref_no: string; splits_json: string; remarks: string }>(
+    `SELECT id, receipt_no, payment_date, direction, invoice_id, total_amount, ref_no, splits_json, remarks
      FROM payments
      WHERE party_type = 'customer' AND party_id = ? AND deleted_at IS NULL
      ORDER BY payment_date ASC, id ASC`,
@@ -96,13 +116,35 @@ partiesRouter.get('/customers/:id/ledger', requirePermission('customers', 'view'
     });
   }
   const combined: Array<{ date: string; sort: number; ref: string; type: string; particulars: string; debit: number; credit: number }> = [];
+  let totalBilled = 0;
+  let totalReceived = 0;
+  let totalReturns = 0;
   for (const inv of invoices) {
-    combined.push({ date: inv.invoice_date, sort: 1, ref: inv.invoice_no, type: 'Invoice', particulars: `Tax Invoice (${inv.status})`, debit: inv.grand_total, credit: 0 });
+    totalBilled = round2(totalBilled + (Number(inv.grand_total) || 0));
+    const itemList = invItemsByInv.get(inv.id) || [];
+    const summary = itemList.length > 0 ? ` — ${itemList.join(', ')}` : '';
+    combined.push({ date: inv.invoice_date, sort: 1, ref: inv.invoice_no, type: 'Invoice', particulars: `Purchase · Tax Invoice (${inv.status})${summary}`, debit: inv.grand_total, credit: 0 });
   }
   for (const pay of payments) {
-    combined.push({ date: pay.payment_date, sort: 2, ref: pay.receipt_no, type: 'Payment', particulars: pay.remarks || pay.ref_no || 'Payment Received', debit: 0, credit: pay.total_amount });
+    let modes = '';
+    try {
+      const sp = JSON.parse(pay.splits_json || '[]') as Array<{ mode?: string }>;
+      modes = [...new Set(sp.map((x) => x.mode).filter(Boolean))].join(', ');
+    } catch {
+      modes = '';
+    }
+    const label = pay.remarks || pay.ref_no || (pay.direction === 'out' ? 'Refund Paid' : 'Payment Received');
+    const details = modes ? `${label} (${modes})` : label;
+    if (pay.direction === 'out') {
+      totalReceived = round2(totalReceived - (Number(pay.total_amount) || 0));
+      combined.push({ date: pay.payment_date, sort: 2, ref: pay.receipt_no, type: 'Refund', particulars: details, debit: pay.total_amount, credit: 0 });
+    } else {
+      totalReceived = round2(totalReceived + (Number(pay.total_amount) || 0));
+      combined.push({ date: pay.payment_date, sort: 2, ref: pay.receipt_no, type: 'Payment', particulars: details, debit: 0, credit: pay.total_amount });
+    }
   }
   for (const ret of returns) {
+    totalReturns = round2(totalReturns + (Number(ret.total_amount) || 0));
     combined.push({ date: ret.return_date, sort: 3, ref: ret.return_no, type: 'Credit Note', particulars: ret.reason || 'Sales Return', debit: 0, credit: ret.total_amount });
   }
   combined.sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort);
@@ -113,7 +155,18 @@ partiesRouter.get('/customers/:id/ledger', requirePermission('customers', 'view'
     entries.push({ date: row.date, ref: row.ref, type: row.type, particulars: row.particulars, debit: row.debit, credit: row.credit, balance: bal });
   }
 
-  res.json({ customer, ledger: entries, closing_balance: bal, invoices, quotations, payments, followups });
+  res.json({
+    customer,
+    ledger: entries,
+    closing_balance: bal,
+    total_billed: totalBilled,
+    total_received: totalReceived,
+    total_returns: totalReturns,
+    invoices,
+    quotations,
+    payments,
+    followups,
+  });
 });
 
 partiesRouter.post('/customers', requirePermission('customers', 'create'), (req, res) => {
@@ -293,7 +346,9 @@ partiesRouter.get('/suppliers', requirePermission('suppliers', 'view'), (req, re
   const suppliers = all<Record<string, unknown>>(
     `SELECT s.*, b.name AS branch_name,
             COALESCE((SELECT SUM(p.grand_total) FROM purchases p WHERE p.supplier_id = s.id AND p.doc_type = 'invoice' AND p.deleted_at IS NULL), 0) AS total_purchased,
-            COALESCE((SELECT SUM(p.balance_amount) FROM purchases p WHERE p.supplier_id = s.id AND p.doc_type = 'invoice' AND p.deleted_at IS NULL), 0) AS invoice_due
+            COALESCE((SELECT SUM(p.balance_amount) FROM purchases p WHERE p.supplier_id = s.id AND p.doc_type = 'invoice' AND p.deleted_at IS NULL), 0) AS invoice_due,
+            COALESCE((SELECT SUM(CASE WHEN py.direction = 'out' THEN py.total_amount ELSE -py.total_amount END) FROM payments py WHERE py.party_type = 'supplier' AND py.party_id = s.id AND py.deleted_at IS NULL), 0) AS total_paid,
+            COALESCE((SELECT SUM(r.total_amount) FROM purchase_returns r WHERE r.supplier_id = s.id), 0) AS total_returns
      FROM suppliers s
      JOIN branches b ON b.id = s.branch_id
      WHERE ${where.join(' AND ')}
@@ -303,7 +358,12 @@ partiesRouter.get('/suppliers', requirePermission('suppliers', 'view'), (req, re
   res.json({
     suppliers: suppliers.map((s) => ({
       ...s,
-      outstanding: round2((Number(s.opening_balance) || 0) + (Number(s.invoice_due) || 0)),
+      outstanding: round2(
+        (Number(s.opening_balance) || 0) +
+          (Number(s.total_purchased) || 0) -
+          (Number(s.total_paid) || 0) -
+          (Number(s.total_returns) || 0),
+      ),
     })),
   });
 });
@@ -319,13 +379,26 @@ partiesRouter.get('/suppliers/:id/ledger', requirePermission('suppliers', 'view'
     res.status(404).json({ error: 'Supplier not found.' });
     return;
   }
-  const purchases = all<{ id: number; ref_no: string; purchase_date: string; grand_total: number; status: string; doc_type: string }>(
-    `SELECT id, ref_no, purchase_date, grand_total, status, doc_type
+  const purchases = all<{ id: number; ref_no: string; purchase_date: string; grand_total: number; paid_amount: number; balance_amount: number; status: string; doc_type: string }>(
+    `SELECT id, ref_no, purchase_date, grand_total, paid_amount, balance_amount, status, doc_type
      FROM purchases WHERE supplier_id = ? AND doc_type = 'invoice' AND deleted_at IS NULL ORDER BY purchase_date ASC, id ASC`,
     id,
   );
-  const payments = all<{ id: number; receipt_no: string; payment_date: string; total_amount: number; remarks: string }>(
-    `SELECT id, receipt_no, payment_date, total_amount, remarks
+  const purItemsByPur = new Map<number, string[]>();
+  if (purchases.length > 0) {
+    const placeholders = purchases.map(() => '?').join(',');
+    const purItems = all<{ purchase_id: number; title: string; qty: number; unit: string }>(
+      `SELECT purchase_id, title, qty, unit FROM purchase_items WHERE purchase_id IN (${placeholders}) ORDER BY id ASC`,
+      ...purchases.map((p) => p.id),
+    );
+    for (const it of purItems) {
+      const list = purItemsByPur.get(it.purchase_id) || [];
+      list.push(`${it.title} × ${it.qty}${it.unit ? ` ${it.unit}` : ''}`);
+      purItemsByPur.set(it.purchase_id, list);
+    }
+  }
+  const payments = all<{ id: number; receipt_no: string; payment_date: string; direction: string; purchase_id: number | null; total_amount: number; ref_no: string; splits_json: string; remarks: string }>(
+    `SELECT id, receipt_no, payment_date, direction, purchase_id, total_amount, ref_no, splits_json, remarks
      FROM payments WHERE party_type = 'supplier' AND party_id = ? AND deleted_at IS NULL ORDER BY payment_date ASC, id ASC`,
     id,
   );
@@ -335,13 +408,35 @@ partiesRouter.get('/suppliers/:id/ledger', requirePermission('suppliers', 'view'
   );
   type Row = { date: string; ref: string; type: string; particulars: string; debit: number; credit: number; balance: number };
   const combined: Array<{ date: string; sort: number; ref: string; type: string; particulars: string; debit: number; credit: number }> = [];
+  let totalPurchased = 0;
+  let totalPaid = 0;
+  let totalReturns = 0;
   for (const p of purchases) {
-    combined.push({ date: p.purchase_date, sort: 1, ref: p.ref_no, type: 'Purchase', particulars: `Purchase Bill (${p.status})`, debit: 0, credit: p.grand_total });
+    totalPurchased = round2(totalPurchased + (Number(p.grand_total) || 0));
+    const itemList = purItemsByPur.get(p.id) || [];
+    const summary = itemList.length > 0 ? ` — ${itemList.join(', ')}` : '';
+    combined.push({ date: p.purchase_date, sort: 1, ref: p.ref_no, type: 'Purchase', particulars: `Purchase Bill (${p.status})${summary}`, debit: 0, credit: p.grand_total });
   }
   for (const pay of payments) {
-    combined.push({ date: pay.payment_date, sort: 2, ref: pay.receipt_no, type: 'Payment', particulars: pay.remarks || 'Payment Made', debit: pay.total_amount, credit: 0 });
+    let modes = '';
+    try {
+      const sp = JSON.parse(pay.splits_json || '[]') as Array<{ mode?: string }>;
+      modes = [...new Set(sp.map((x) => x.mode).filter(Boolean))].join(', ');
+    } catch {
+      modes = '';
+    }
+    const label = pay.remarks || pay.ref_no || (pay.direction === 'in' ? 'Refund Received' : 'Payment Made');
+    const details = modes ? `${label} (${modes})` : label;
+    if (pay.direction === 'in') {
+      totalPaid = round2(totalPaid - (Number(pay.total_amount) || 0));
+      combined.push({ date: pay.payment_date, sort: 2, ref: pay.receipt_no, type: 'Refund', particulars: details, debit: 0, credit: pay.total_amount });
+    } else {
+      totalPaid = round2(totalPaid + (Number(pay.total_amount) || 0));
+      combined.push({ date: pay.payment_date, sort: 2, ref: pay.receipt_no, type: 'Payment', particulars: details, debit: pay.total_amount, credit: 0 });
+    }
   }
   for (const ret of returns) {
+    totalReturns = round2(totalReturns + (Number(ret.total_amount) || 0));
     combined.push({ date: ret.return_date, sort: 3, ref: ret.return_no, type: 'Debit Note', particulars: ret.reason || 'Purchase Return', debit: ret.total_amount, credit: 0 });
   }
   combined.sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort);
@@ -355,7 +450,16 @@ partiesRouter.get('/suppliers/:id/ledger', requirePermission('suppliers', 'view'
     bal = round2(bal + row.credit - row.debit);
     ledger.push({ date: row.date, ref: row.ref, type: row.type, particulars: row.particulars, debit: row.debit, credit: row.credit, balance: bal });
   }
-  res.json({ supplier, ledger, closing_balance: bal, purchases, payments });
+  res.json({
+    supplier,
+    ledger,
+    closing_balance: bal,
+    total_purchased: totalPurchased,
+    total_paid: totalPaid,
+    total_returns: totalReturns,
+    purchases,
+    payments,
+  });
 });
 
 partiesRouter.post('/suppliers', requirePermission('suppliers', 'create'), (req, res) => {

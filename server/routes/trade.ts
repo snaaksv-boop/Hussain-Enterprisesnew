@@ -362,11 +362,47 @@ router.get('/purchases', requirePermission('purchases', 'view'), (req, res) => {
   const branchId = resolveBranchScope(req);
   const docType = String(req.query.doc_type || '').trim();
   const params: unknown[] = [];
-  let sql = `SELECT p.*, s.name AS supplier_name, b.code AS branch_code FROM purchases p JOIN suppliers s ON s.id=p.supplier_id JOIN branches b ON b.id=p.branch_id WHERE p.deleted_at IS NULL`;
+  let sql = `SELECT p.*, s.name AS supplier_name, b.code AS branch_code, b.name AS branch_name FROM purchases p JOIN suppliers s ON s.id=p.supplier_id JOIN branches b ON b.id=p.branch_id WHERE p.deleted_at IS NULL`;
   if (branchId) { sql += ' AND p.branch_id=?'; params.push(branchId); }
   if (docType && docType !== 'all') { sql += ' AND p.doc_type=?'; params.push(docType); }
   sql += ' ORDER BY p.id DESC LIMIT 200';
-  res.json({ purchases: all(sql, ...params) });
+  const rows = all<Record<string, unknown>>(sql, ...params);
+  const purchases = rows.map((row) => {
+    const items = all<{ title: string; qty: number; unit: string; rate: number }>(
+      'SELECT title, qty, unit, rate FROM purchase_items WHERE purchase_id=? ORDER BY id ASC',
+      row.id,
+    );
+    const summary = items
+      .slice(0, 3)
+      .map((it) => `${it.qty} ${it.unit || 'Nos'} × ${it.title}`)
+      .join(', ');
+    const more = items.length > 3 ? ` +${items.length - 3} more` : '';
+    return {
+      ...row,
+      item_count: items.length,
+      items_summary: items.length > 0 ? `${summary}${more}` : '',
+    };
+  });
+  res.json({ purchases });
+});
+
+router.get('/purchases/:id', requirePermission('purchases', 'view'), (req, res) => {
+  const id = isValidId(req.params.id);
+  if (!id) { res.status(400).json({ error: 'Invalid ID' }); return; }
+  const purchase = get<Record<string, unknown>>(
+    `SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone, s.address AS supplier_address,
+            s.email AS supplier_email, s.gstin AS supplier_gstin,
+            b.code AS branch_code, b.name AS branch_name, u.name AS created_by_name
+     FROM purchases p
+     JOIN suppliers s ON s.id=p.supplier_id
+     JOIN branches b ON b.id=p.branch_id
+     LEFT JOIN users u ON u.id=p.created_by
+     WHERE p.id=? AND p.deleted_at IS NULL`,
+    id,
+  );
+  if (!purchase) { res.status(404).json({ error: 'Purchase not found.' }); return; }
+  const items = all('SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id ASC', id);
+  res.json({ purchase: { ...purchase, items } });
 });
 
 router.post('/purchases', requirePermission('purchases', 'create'), (req, res) => {
@@ -497,6 +533,7 @@ router.post('/payments', requirePermission('payments', 'create'), (req, res) => 
   const branchId = resolveWriteBranch(req);
   const total = round2(d.splits.reduce((s, sp) => s + sp.amount, 0));
   const settings = getAllSettings();
+  const allocated: Array<{ ref_no: string; amount: number }> = [];
   transaction(() => {
     const rNo = nextSequence('payment_seq', `${d.direction === 'in' ? (settings.receipt_prefix || 'HE-RCP') : (settings.payment_prefix || 'HE-PAY')}-`, 4);
     const pid = run(
@@ -520,24 +557,78 @@ router.post('/payments', requirePermission('payments', 'create'), (req, res) => 
         paymentMode: sp.mode, amount: sp.amount, narration: `${rNo}: ${d.party_name} (${sp.mode})`, refType: 'payment', refId: pid, refNo: d.ref_no || rNo, userId: req.user!.id,
       });
     }
+
     if (d.invoice_id) {
-      const inv = get<{ grand_total: number; paid_amount: number }>('SELECT grand_total, paid_amount FROM invoices WHERE id=?', d.invoice_id);
+      const inv = get<{ invoice_no: string; grand_total: number; paid_amount: number }>('SELECT invoice_no, grand_total, paid_amount FROM invoices WHERE id=?', d.invoice_id);
       if (inv) {
         const np = round2(inv.paid_amount + total);
         const nb = round2(Math.max(0, inv.grand_total - np));
         run('UPDATE invoices SET paid_amount=?, balance_amount=?, status=? WHERE id=?', np, nb, nb <= 0.01 ? 'Paid' : 'Partial', d.invoice_id);
+        allocated.push({ ref_no: inv.invoice_no, amount: round2(total) });
+      }
+    } else if (d.direction === 'in' && d.party_type === 'customer' && d.party_id) {
+      // On-account customer payment: automatically adjust oldest unpaid/partial invoices first (FIFO)
+      const openInvoices = all<{ id: number; invoice_no: string; grand_total: number; paid_amount: number; balance_amount: number }>(
+        `SELECT id, invoice_no, grand_total, paid_amount, balance_amount
+         FROM invoices
+         WHERE customer_id = ? AND deleted_at IS NULL AND balance_amount > 0.01
+         ORDER BY invoice_date ASC, id ASC`,
+        d.party_id,
+      );
+      let remaining = total;
+      for (const inv of openInvoices) {
+        if (remaining <= 0.005) break;
+        const alloc = round2(Math.min(remaining, Number(inv.balance_amount) || 0));
+        if (alloc <= 0) continue;
+        const np = round2((Number(inv.paid_amount) || 0) + alloc);
+        const nb = round2(Math.max(0, (Number(inv.grand_total) || 0) - np));
+        run('UPDATE invoices SET paid_amount=?, balance_amount=?, status=? WHERE id=?', np, nb, nb <= 0.01 ? 'Paid' : 'Partial', inv.id);
+        allocated.push({ ref_no: inv.invoice_no, amount: alloc });
+        remaining = round2(remaining - alloc);
+      }
+      if (allocated.length > 0) {
+        const adjSummary = allocated.map((a) => `${a.ref_no} (Rs. ${a.amount.toFixed(2)})`).join(', ');
+        const updatedRemarks = d.remarks ? `${d.remarks} · Auto-adjusted: ${adjSummary}` : `Auto-adjusted: ${adjSummary}`;
+        run('UPDATE payments SET remarks=? WHERE id=?', updatedRemarks, pid);
       }
     }
+
     if (d.purchase_id) {
-      const pur = get<{ grand_total: number; paid_amount: number }>('SELECT grand_total, paid_amount FROM purchases WHERE id=?', d.purchase_id);
+      const pur = get<{ ref_no: string; grand_total: number; paid_amount: number }>('SELECT ref_no, grand_total, paid_amount FROM purchases WHERE id=?', d.purchase_id);
       if (pur) {
         const np = round2(pur.paid_amount + total);
         const nb = round2(Math.max(0, pur.grand_total - np));
         run('UPDATE purchases SET paid_amount=?, balance_amount=?, status=? WHERE id=?', np, nb, nb <= 0.01 ? 'Paid' : 'Partial', d.purchase_id);
+        allocated.push({ ref_no: pur.ref_no, amount: round2(total) });
+      }
+    } else if (d.direction === 'out' && d.party_type === 'supplier' && d.party_id) {
+      // On-account supplier payment: automatically adjust oldest unpaid/partial purchase bills first (FIFO)
+      const openBills = all<{ id: number; ref_no: string; grand_total: number; paid_amount: number; balance_amount: number }>(
+        `SELECT id, ref_no, grand_total, paid_amount, balance_amount
+         FROM purchases
+         WHERE supplier_id = ? AND doc_type = 'invoice' AND deleted_at IS NULL AND balance_amount > 0.01
+         ORDER BY purchase_date ASC, id ASC`,
+        d.party_id,
+      );
+      let remaining = total;
+      for (const pur of openBills) {
+        if (remaining <= 0.005) break;
+        const alloc = round2(Math.min(remaining, Number(pur.balance_amount) || 0));
+        if (alloc <= 0) continue;
+        const np = round2((Number(pur.paid_amount) || 0) + alloc);
+        const nb = round2(Math.max(0, (Number(pur.grand_total) || 0) - np));
+        run('UPDATE purchases SET paid_amount=?, balance_amount=?, status=? WHERE id=?', np, nb, nb <= 0.01 ? 'Paid' : 'Partial', pur.id);
+        allocated.push({ ref_no: pur.ref_no, amount: alloc });
+        remaining = round2(remaining - alloc);
+      }
+      if (allocated.length > 0) {
+        const adjSummary = allocated.map((a) => `${a.ref_no} (Rs. ${a.amount.toFixed(2)})`).join(', ');
+        const updatedRemarks = d.remarks ? `${d.remarks} · Auto-adjusted: ${adjSummary}` : `Auto-adjusted: ${adjSummary}`;
+        run('UPDATE payments SET remarks=? WHERE id=?', updatedRemarks, pid);
       }
     }
   });
-  res.status(201).json({ ok: true });
+  res.status(201).json({ ok: true, allocated });
 });
 
 export default router;

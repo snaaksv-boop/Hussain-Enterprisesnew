@@ -338,6 +338,50 @@ export interface DeliveryChallan {
   items?: DeliveryChallanLine[];
 }
 
+export interface PurchaseItem {
+  id?: number;
+  purchase_id?: number;
+  product_id?: number | null;
+  title: string;
+  hsn_code: string;
+  qty: number;
+  unit: string;
+  rate: number;
+  gst_rate: number;
+  taxable_amount: number;
+  tax_amount: number;
+  line_total: number;
+}
+
+export interface Purchase {
+  id: number;
+  ref_no: string;
+  doc_type: 'po' | 'invoice';
+  branch_id: number;
+  branch_name?: string;
+  branch_code?: string;
+  supplier_id: number;
+  supplier_name: string;
+  supplier_phone?: string;
+  supplier_address?: string;
+  supplier_email?: string;
+  supplier_gstin?: string;
+  purchase_date: string;
+  supplier_invoice_no: string;
+  status: string;
+  taxable_amount: number;
+  cgst_amount: number;
+  sgst_amount: number;
+  grand_total: number;
+  paid_amount: number;
+  balance_amount: number;
+  notes?: string;
+  item_count?: number;
+  items_summary?: string;
+  created_by_name?: string;
+  items?: PurchaseItem[];
+}
+
 export interface ToastItem {
   id: string;
   type: 'success' | 'error' | 'info';

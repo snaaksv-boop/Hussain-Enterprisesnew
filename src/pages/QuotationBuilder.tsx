@@ -1,10 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Plus, Trash2, Layers, Package, Save, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, Layers, Package, Save, ChevronDown, ChevronUp, RefreshCw, Lock, IndianRupee } from 'lucide-react';
 import type { AuthUser, BankAccount, Branch, ChildLineItem, ComboTemplate, Customer, DocLineItem, Product, Quotation } from '../types';
 import { apiFetch } from '../lib/api';
 import { calcDocumentTotals, formatINR, todayISO } from '../lib/format';
 import { Button, Card, Field, inputCls } from '../components/ui';
 import { SearchableSelect, toComboOption, toCustomerOption, toProductOption } from '../components/SearchableSelect';
+
+function calcChildSum(children: ChildLineItem[] = []): number {
+  const sum = children.reduce(
+    (acc, c) => acc + Math.max(0, Number(c.qty) || 0) * Math.max(0, Number(c.rate) || 0),
+    0,
+  );
+  return Math.round((sum + Number.EPSILON) * 100) / 100;
+}
 
 interface Props {
   user: AuthUser;
@@ -65,15 +73,21 @@ export const QuotationBuilder: React.FC<Props> = ({
       setCustomers(cRes.customers || []);
       setProducts(pRes.products || []);
       setCombos(cbRes.combos || []);
-      if (!editId && (cRes.customers || []).length > 0 && customerId === 0) {
-        setCustomerId(cRes.customers[0].id);
+      if (!editId && (cRes.customers || []).length > 0) {
+        setCustomerId((prev) => prev || cRes.customers[0].id);
       }
     } catch (err) {
       toast('error', (err as Error).message);
     }
-  }, [editId, customerId, toast]);
+  }, [editId, toast]);
 
   useEffect(() => { void loadMasterData(); }, [loadMasterData]);
+
+  useEffect(() => {
+    if (!editId && settings.default_terms) {
+      setTermsText(settings.default_terms);
+    }
+  }, [editId, settings.default_terms]);
 
   useEffect(() => {
     if (!editId) return;
@@ -211,8 +225,18 @@ export const QuotationBuilder: React.FC<Props> = ({
     setItems((prev) =>
       prev.map((it, i) => {
         if (i !== idx) return it;
-        const nextChildren = (it.child_items || []).map((c, ci) => (ci === cidx ? { ...c, ...patch } : c));
-        return { ...it, child_items: nextChildren, is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized };
+        const prevChildren = it.child_items || [];
+        const nextChildren = prevChildren.map((c, ci) => (ci === cidx ? { ...c, ...patch } : c));
+        const priceTouched = 'rate' in patch || 'qty' in patch;
+        const prevSum = calcChildSum(prevChildren);
+        const nextSum = calcChildSum(nextChildren);
+        const shouldRecalcRate = priceTouched && (nextSum !== prevSum || (it.line_type === 'bundle' && prevSum > 0));
+        return {
+          ...it,
+          rate: shouldRecalcRate ? nextSum : it.rate,
+          child_items: nextChildren,
+          is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
+        };
       }),
     );
   };
@@ -238,29 +262,34 @@ export const QuotationBuilder: React.FC<Props> = ({
     const p = products.find((x) => String(x.id) === productId);
     if (!p) return;
     setItems((prev) =>
-      prev.map((it, i) =>
-        i !== idx
-          ? it
-          : {
-              ...it,
-              is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
-              child_items: [
-                ...(it.child_items || []),
-                {
-                  product_id: p.id,
-                  item_name: p.name,
-                  brand: p.brand || '',
-                  model: p.model || '',
-                  hsn_code: p.hsn_code || '85414300',
-                  qty: 1,
-                  unit: p.unit || 'Nos',
-                  rate: p.retail_rate || 0,
-                  discount_pct: 0,
-                  gst_rate: p.gst_rate ?? it.gst_rate,
-                },
-              ],
-            },
-      ),
+      prev.map((it, i) => {
+        if (i !== idx) return it;
+        const prevChildren = it.child_items || [];
+        const nextChildren: ChildLineItem[] = [
+          ...prevChildren,
+          {
+            product_id: p.id,
+            item_name: p.name,
+            brand: p.brand || '',
+            model: p.model || '',
+            hsn_code: p.hsn_code || '85414300',
+            qty: 1,
+            unit: p.unit || 'Nos',
+            rate: p.retail_rate || 0,
+            discount_pct: 0,
+            gst_rate: p.gst_rate ?? it.gst_rate,
+          },
+        ];
+        const prevSum = calcChildSum(prevChildren);
+        const nextSum = calcChildSum(nextChildren);
+        const nextRate = nextSum > 0 && prevSum > 0 ? nextSum : it.line_type === 'bundle' ? nextSum : nextSum > 0 ? it.rate + (p.retail_rate || 0) : it.rate;
+        return {
+          ...it,
+          rate: Math.round((nextRate + Number.EPSILON) * 100) / 100,
+          is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
+          child_items: nextChildren,
+        };
+      }),
     );
   };
 
@@ -281,16 +310,56 @@ export const QuotationBuilder: React.FC<Props> = ({
 
   const removeChildRow = (idx: number, cidx: number) => {
     setItems((prev) =>
-      prev.map((it, i) =>
-        i !== idx
-          ? it
-          : {
-              ...it,
-              is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
-              child_items: (it.child_items || []).filter((_, ci) => ci !== cidx),
-            },
-      ),
+      prev.map((it, i) => {
+        if (i !== idx) return it;
+        const prevChildren = it.child_items || [];
+        const nextChildren = prevChildren.filter((_, ci) => ci !== cidx);
+        const prevSum = calcChildSum(prevChildren);
+        const nextSum = calcChildSum(nextChildren);
+        const shouldRecalcRate = prevSum > 0 && nextSum !== prevSum;
+        return {
+          ...it,
+          rate: shouldRecalcRate ? nextSum : it.rate,
+          is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
+          child_items: nextChildren,
+        };
+      }),
     );
+  };
+
+  const fillKitCatalogPrices = (idx: number) => {
+    let matchedCount = 0;
+    setItems((prev) =>
+      prev.map((it, i) => {
+        if (i !== idx) return it;
+        const nextChildren = (it.child_items || []).map((c) => {
+          const prod =
+            (c.product_id ? products.find((p) => p.id === c.product_id) : undefined) ||
+            products.find((p) => p.name.trim().toLowerCase() === c.item_name.trim().toLowerCase());
+          if (!prod) return c;
+          matchedCount += 1;
+          return {
+            ...c,
+            product_id: prod.id,
+            rate: prod.retail_rate || c.rate || 0,
+            hsn_code: c.hsn_code || prod.hsn_code || '85414300',
+            unit: c.unit || prod.unit || 'Nos',
+          };
+        });
+        const nextSum = calcChildSum(nextChildren);
+        return {
+          ...it,
+          rate: nextSum > 0 ? nextSum : it.rate,
+          child_items: nextChildren,
+          is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized,
+        };
+      }),
+    );
+    if (matchedCount > 0) {
+      toast('success', `Loaded catalog prices for ${matchedCount} component(s) and updated combo total.`);
+    } else {
+      toast('info', 'No matching catalog products found to auto-fill prices.');
+    }
   };
 
   const restoreComboFromMaster = (idx: number) => {
@@ -578,90 +647,153 @@ export const QuotationBuilder: React.FC<Props> = ({
                 </div>
               </div>
 
-              {isKit && isOpen && (
-                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                      Included Components ({(it.child_items || []).length})
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <div className="w-56 sm:w-64">
-                        <SearchableSelect
-                          options={productOptions}
-                          value=""
-                          onChange={(pid) => addChildProduct(idx, pid)}
-                          placeholder="Search & add product to kit..."
-                          searchPlaceholder="Search name, brand, model, SKU..."
-                          emptyText="No products found"
-                          compact
-                          resetOnSelect
-                          minDropdownWidth={320}
-                        />
+              {isKit && isOpen && (() => {
+                const kitChildren = it.child_items || [];
+                const componentsSum = calcChildSum(kitChildren);
+                const hasUnpriced = kitChildren.some((c) => !(Number(c.rate) > 0));
+                return (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                          Included Components ({kitChildren.length})
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          (Editing any price updates kit total automatically)
+                        </span>
                       </div>
-                      <Button variant="secondary" size="sm" onClick={() => addChildRow(idx)}>
-                        <Plus className="h-3 w-3" /> Blank Row
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    {(it.child_items || []).map((ch, cidx) => (
-                      <div key={cidx} className="grid grid-cols-12 gap-1.5 items-center">
-                        <div className="col-span-5 flex items-center gap-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {hasUnpriced && kitChildren.length > 0 && (
+                          <Button variant="secondary" size="sm" onClick={() => fillKitCatalogPrices(idx)}>
+                            <IndianRupee className="h-3 w-3" /> Load Product Prices
+                          </Button>
+                        )}
+                        <div className="w-56 sm:w-64">
                           <SearchableSelect
                             options={productOptions}
-                            value={ch.product_id ? String(ch.product_id) : ''}
-                            onChange={(pid) => replaceChildWithProduct(idx, cidx, pid)}
-                            searchPlaceholder="Search product to replace..."
+                            value=""
+                            onChange={(pid) => addChildProduct(idx, pid)}
+                            placeholder="Search & add product to kit..."
+                            searchPlaceholder="Search name, brand, model, SKU..."
                             emptyText="No products found"
                             compact
-                            triggerIconOnly
-                            triggerTitle="Search & select catalog product"
+                            resetOnSelect
                             minDropdownWidth={320}
-                            className="shrink-0"
-                          />
-                          <input
-                            className={`${inputCls} py-1.5 min-w-0`}
-                            placeholder="Component name"
-                            value={ch.item_name}
-                            onChange={(e) => updateChild(idx, cidx, { item_name: e.target.value })}
                           />
                         </div>
-                        <input
-                          className={`${inputCls} col-span-2 py-1.5`}
-                          placeholder="HSN"
-                          value={ch.hsn_code || ''}
-                          onChange={(e) => updateChild(idx, cidx, { hsn_code: e.target.value })}
-                        />
-                        <input
-                          type="number"
-                          className={`${inputCls} col-span-1 py-1.5`}
-                          value={ch.qty}
-                          onChange={(e) => updateChild(idx, cidx, { qty: Number(e.target.value) })}
-                        />
-                        <input
-                          className={`${inputCls} col-span-1 py-1.5`}
-                          value={ch.unit}
-                          onChange={(e) => updateChild(idx, cidx, { unit: e.target.value })}
-                        />
-                        <input
-                          type="number"
-                          className={`${inputCls} col-span-2 py-1.5`}
-                          placeholder="Rate"
-                          value={ch.rate}
-                          onChange={(e) => updateChild(idx, cidx, { rate: Number(e.target.value) })}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => removeChildRow(idx, cidx)}
-                          className="col-span-1 flex justify-center text-red-500 hover:text-red-700"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <Button variant="secondary" size="sm" onClick={() => addChildRow(idx)}>
+                          <Plus className="h-3 w-3" /> Blank Row
+                        </Button>
                       </div>
-                    ))}
+                    </div>
+
+                    <div className="hidden sm:grid grid-cols-12 gap-1.5 px-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      <span className="col-span-5">Product / Component</span>
+                      <span className="col-span-1">Qty</span>
+                      <span className="col-span-1">Unit</span>
+                      <span className="col-span-2">Rate (₹)</span>
+                      <span className="col-span-2 text-right">Amount</span>
+                      <span className="col-span-1 text-center">Del</span>
+                    </div>
+
+                    <div className="space-y-2 sm:space-y-1.5">
+                      {kitChildren.map((ch, cidx) => {
+                        const rowAmt = Math.max(0, Number(ch.qty) || 0) * Math.max(0, Number(ch.rate) || 0);
+                        return (
+                          <div key={cidx} className="grid grid-cols-12 gap-1.5 items-center rounded-lg sm:rounded-none border border-slate-200/80 dark:border-slate-700/70 sm:border-0 bg-white/70 dark:bg-slate-900/40 sm:bg-transparent p-2 sm:p-0">
+                            <div className="col-span-11 sm:col-span-5 flex items-center gap-1 min-w-0">
+                              <SearchableSelect
+                                options={productOptions}
+                                value={ch.product_id ? String(ch.product_id) : ''}
+                                onChange={(pid) => replaceChildWithProduct(idx, cidx, pid)}
+                                searchPlaceholder="Search product to replace..."
+                                emptyText="No products found"
+                                compact
+                                triggerIconOnly
+                                triggerTitle="Search & select catalog product"
+                                minDropdownWidth={320}
+                                className="shrink-0"
+                              />
+                              <input
+                                className={`${inputCls} py-1.5 min-w-0`}
+                                placeholder="Component name"
+                                value={ch.item_name}
+                                onChange={(e) => updateChild(idx, cidx, { item_name: e.target.value })}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeChildRow(idx, cidx)}
+                              className="col-span-1 sm:hidden flex justify-center text-red-500 hover:text-red-700"
+                              aria-label="Remove component"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                            <div className="col-span-3 sm:col-span-1">
+                              <span className="sm:hidden block text-[10px] text-slate-400 mb-0.5">Qty</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                className={`${inputCls} py-1.5 px-2`}
+                                value={ch.qty}
+                                onChange={(e) => updateChild(idx, cidx, { qty: Number(e.target.value) })}
+                              />
+                            </div>
+                            <div className="col-span-2 sm:col-span-1">
+                              <span className="sm:hidden block text-[10px] text-slate-400 mb-0.5">Unit</span>
+                              <input
+                                className={`${inputCls} py-1.5 px-2`}
+                                value={ch.unit}
+                                onChange={(e) => updateChild(idx, cidx, { unit: e.target.value })}
+                              />
+                            </div>
+                            <div className="col-span-4 sm:col-span-2">
+                              <span className="sm:hidden block text-[10px] text-slate-400 mb-0.5">Rate (₹)</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                className={`${inputCls} py-1.5 px-2 tabular-nums`}
+                                placeholder="Rate"
+                                value={ch.rate}
+                                onChange={(e) => updateChild(idx, cidx, { rate: Number(e.target.value) })}
+                              />
+                            </div>
+                            <div className="col-span-3 sm:col-span-2 text-right tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-200 pr-1">
+                              <span className="sm:hidden block text-[10px] font-normal text-slate-400 mb-0.5">Amt</span>
+                              {formatINR(rowAmt, false)}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeChildRow(idx, cidx)}
+                              className="hidden sm:flex col-span-1 justify-center text-red-500 hover:text-red-700"
+                              aria-label="Remove component"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-slate-700 pt-2 text-[11px]">
+                      <span className="text-slate-500">
+                        Components Sum: <strong className="text-slate-900 dark:text-white tabular-nums">{formatINR(componentsSum)}</strong>
+                      </span>
+                      {componentsSum > 0 && Math.abs(componentsSum - (Number(it.rate) || 0)) > 0.01 && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => updateLine(idx, { rate: componentsSum, is_combo_customized: it.line_type === 'combo' ? true : it.is_combo_customized })}
+                        >
+                          Apply Sum to Kit Rate
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </Card>
           );
         })}
@@ -670,9 +802,22 @@ export const QuotationBuilder: React.FC<Props> = ({
       {/* Bottom Summary & Terms */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Card className="lg:col-span-7 p-4 space-y-3">
-          <Field label="Terms & Conditions">
-            <textarea rows={4} className={inputCls} value={termsText} onChange={(e) => setTermsText(e.target.value)} />
-          </Field>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                <Lock className="h-3 w-3 text-slate-400" /> Terms & Conditions
+              </span>
+              <span className="text-[10px] text-slate-400">Non-editable (managed in Settings)</span>
+            </div>
+            <textarea
+              rows={4}
+              readOnly
+              tabIndex={-1}
+              aria-readonly="true"
+              className={`${inputCls} bg-slate-50 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 cursor-not-allowed select-text`}
+              value={termsText}
+            />
+          </div>
           <Field label="Internal Notes">
             <textarea rows={2} className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>
@@ -700,9 +845,6 @@ export const QuotationBuilder: React.FC<Props> = ({
             </Field>
             <Field label="Manual Adj. (₹)">
               <input type="number" className={inputCls} value={manualAdjustment} onChange={(e) => setManualAdjustment(Number(e.target.value))} />
-            </Field>
-            <Field label="Advance Received (₹)">
-              <input type="number" className={inputCls} value={advanceAmount} onChange={(e) => setAdvanceAmount(Number(e.target.value))} />
             </Field>
           </div>
           <div className="border-t border-slate-200 dark:border-slate-700 pt-2.5 space-y-1 tabular-nums">

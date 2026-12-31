@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Eye, Download, Truck, Plus, Trash2, CreditCard, RotateCcw, Search } from 'lucide-react';
+import { Eye, Download, Truck, Plus, Trash2, RotateCcw, Search } from 'lucide-react';
 import type { AuthUser, BankAccount, Branch, DeliveryChallan, Invoice } from '../types';
 import { apiFetch } from '../lib/api';
 import { formatDateIN, formatINR, todayISO } from '../lib/format';
@@ -36,12 +36,6 @@ export const SalesPage: React.FC<Props> = ({
   const [previewInv, setPreviewInv] = useState<Invoice | null>(null);
   const [previewChallan, setPreviewChallan] = useState<DeliveryChallan | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Invoice | null>(null);
-
-  const [payInv, setPayInv] = useState<Invoice | null>(null);
-  const [payAmount, setPayAmount] = useState(0);
-  const [payMode, setPayMode] = useState('UPI');
-  const [payBankId, setPayBankId] = useState<string>('');
-  const [payRef, setPayRef] = useState('');
 
   const [retOpen, setRetOpen] = useState(false);
   const [retInvId, setRetInvId] = useState('');
@@ -140,32 +134,6 @@ export const SalesPage: React.FC<Props> = ({
     }
   };
 
-  const handleRecordPayment = async () => {
-    if (!payInv || payAmount <= 0) return;
-    try {
-      await apiFetch('/api/payments', {
-        method: 'POST',
-        body: {
-          branch_id: payInv.branch_id,
-          direction: 'in',
-          party_type: 'customer',
-          party_id: payInv.customer_id,
-          party_name: payInv.customer_name || 'Customer',
-          invoice_id: payInv.id,
-          ref_no: payInv.invoice_no,
-          payment_date: todayISO(),
-          remarks: `Payment against ${payInv.invoice_no}`,
-          splits: [{ mode: payMode, amount: payAmount, bank_account_id: payBankId ? Number(payBankId) : null, transaction_id: payRef }],
-        },
-      });
-      toast('success', 'Payment recorded.');
-      setPayInv(null);
-      void load();
-    } catch (err) {
-      toast('error', (err as Error).message);
-    }
-  };
-
   const handleSalesReturn = async () => {
     if (!retInvId || retAmt <= 0 || !retReason.trim()) return;
     try {
@@ -199,7 +167,7 @@ export const SalesPage: React.FC<Props> = ({
     <div className="space-y-4">
       <SectionTitle
         title="Sales & Invoices"
-        subtitle="Track tax invoices and record internal payments. Printed Tax Invoices strictly omit payment details."
+        subtitle="Track tax invoices and delivery challans. To receive payments, open Customer Ledger."
         right={
           <div className="flex items-center gap-2">
             <Button variant="secondary" size="sm" onClick={() => setTab(tab === 'invoices' ? 'returns' : 'invoices')}>
@@ -284,21 +252,6 @@ export const SalesPage: React.FC<Props> = ({
                               <Truck className="h-3.5 w-3.5" /> Challan
                             </Button>
                           )}
-                          {inv.balance_amount > 0.01 && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setPayInv(inv);
-                                setPayAmount(inv.balance_amount);
-                                setPayBankId(banks[0] ? String(banks[0].id) : '');
-                                setPayRef('');
-                              }}
-                              title="Record Payment"
-                            >
-                              <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
-                            </Button>
-                          )}
                           <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(inv)} title="Delete">
                             <Trash2 className="h-3.5 w-3.5 text-red-500" />
                           </Button>
@@ -363,33 +316,6 @@ export const SalesPage: React.FC<Props> = ({
         onClose={() => setPreviewChallan(null)}
         onToast={toast}
       />
-
-      <Modal open={Boolean(payInv)} title={`Record Payment · ${payInv?.invoice_no}`} onClose={() => setPayInv(null)}>
-        <div className="space-y-3">
-          <Field label="Amount (₹)" required>
-            <input type="number" className={inputCls} value={payAmount} onChange={(e) => setPayAmount(Number(e.target.value))} />
-          </Field>
-          <Field label="Payment Mode">
-            <select className={inputCls} value={payMode} onChange={(e) => setPayMode(e.target.value)}>
-              {['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'IMPS', 'Cheque', 'Card'].map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
-          </Field>
-          {payMode !== 'Cash' && (
-            <Field label="Bank Account">
-              <select className={inputCls} value={payBankId} onChange={(e) => setPayBankId(e.target.value)}>
-                {banks.map((b) => <option key={b.id} value={String(b.id)}>{b.bank_name} ({b.account_no.slice(-4)})</option>)}
-              </select>
-            </Field>
-          )}
-          <Field label="Transaction / Ref ID">
-            <input className={inputCls} value={payRef} onChange={(e) => setPayRef(e.target.value)} />
-          </Field>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={() => setPayInv(null)}>Cancel</Button>
-            <Button variant="primary" onClick={() => void handleRecordPayment()}>Save Payment</Button>
-          </div>
-        </div>
-      </Modal>
 
       <Modal open={retOpen} title="Add Sales Return" onClose={() => setRetOpen(false)}>
         <div className="space-y-3">

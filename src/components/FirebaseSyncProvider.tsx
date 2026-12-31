@@ -12,12 +12,16 @@ import { auth, db, FIREBASE_DATABASE_ID, FIREBASE_PROJECT_ID, googleProvider } f
 import { onApiMutation } from '../lib/api';
 import {
   fetchLocalSyncStatus,
+  getCloudUpdatedAtMs,
+  getCloudWorkspaceMeta,
   pushToFirebase,
   restoreFromFirebase,
   WORKSPACE_ID,
   type CloudWorkspaceMeta,
   type LocalSyncStatus,
 } from '../lib/firebaseSync';
+import { exportEngineSnapshot } from '../engine/localDispatcher';
+import { writeCachedErpSnapshot } from '../lib/erpCache';
 import {
   getQuotaHelpUrl,
   handleFirestoreError,
@@ -167,8 +171,22 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
       setSyncing(true);
       setProgress('Saving to Firebase...');
       try {
-        await pushToFirebase({ user: activeUser, onlyDirty: true });
+        const res = await pushToFirebase({ user: activeUser, onlyDirty: true });
         await refreshStatus();
+        if (res.syncedTables > 0) {
+          const [freshMeta, bytes] = [await getCloudWorkspaceMeta(), exportEngineSnapshot()];
+          if (bytes) {
+            await writeCachedErpSnapshot({
+              bytes,
+              uid: activeUser.uid,
+              email: activeUser.email || '',
+              dataVersion: res.dataVersion,
+              cloudUpdatedAtMs: getCloudUpdatedAtMs(freshMeta),
+              syncedAt: res.syncedAt,
+              savedAtMs: Date.now(),
+            });
+          }
+        }
         setLastError(null);
         setQuotaExceeded(false);
       } catch (err) {
@@ -206,6 +224,18 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
         if (res.syncedTables === 0) {
           toast('info', 'Already up to date with Firebase Cloud.');
         } else {
+          const [freshMeta, bytes] = [await getCloudWorkspaceMeta(), exportEngineSnapshot()];
+          if (bytes) {
+            await writeCachedErpSnapshot({
+              bytes,
+              uid: fbUser.uid,
+              email: fbUser.email || '',
+              dataVersion: res.dataVersion,
+              cloudUpdatedAtMs: getCloudUpdatedAtMs(freshMeta),
+              syncedAt: res.syncedAt,
+              savedAtMs: Date.now(),
+            });
+          }
           toast('success', `Saved ${res.syncedTables} table(s) (${res.totalRecords} records) to Firebase.`);
         }
       } catch (err) {
@@ -234,6 +264,18 @@ export const FirebaseSyncProvider: React.FC<ProviderProps> = ({
       if (!res.restored) {
         toast('info', 'No cloud backup found yet. Click Sync to Cloud Now to back up your data.');
       } else {
+        const bytes = exportEngineSnapshot();
+        if (bytes) {
+          await writeCachedErpSnapshot({
+            bytes,
+            uid: fbUser.uid,
+            email: fbUser.email || '',
+            dataVersion: res.dataVersion ?? 0,
+            cloudUpdatedAtMs: res.cloudUpdatedAtMs ?? 0,
+            syncedAt: res.syncedAt || new Date().toISOString(),
+            savedAtMs: Date.now(),
+          });
+        }
         onDataRestored();
         toast('success', `Restored ${res.restoredRows} records across ${res.restoredTables} tables from Firebase.`);
       }

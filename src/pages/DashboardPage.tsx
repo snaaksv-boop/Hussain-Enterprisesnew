@@ -5,7 +5,6 @@ import {
   Receipt,
   ShoppingCart,
   Users,
-  CreditCard,
   Wallet,
   AlertTriangle,
   Truck,
@@ -219,7 +218,6 @@ export const DashboardPage: React.FC<Props> = ({ branchId, dark, onNavigate, onO
             <Button variant="secondary" size="sm" onClick={() => onNavigate('delivery_challans')}><Truck className="h-3.5 w-3.5" /> Challans</Button>
             <Button variant="secondary" size="sm" onClick={() => onNavigate('purchases')}><ShoppingCart className="h-3.5 w-3.5" /> Purchase</Button>
             <Button variant="secondary" size="sm" onClick={() => onNavigate('customers')}><Users className="h-3.5 w-3.5" /> Customer</Button>
-            <Button variant="secondary" size="sm" onClick={() => onNavigate('payments')}><CreditCard className="h-3.5 w-3.5" /> Payment</Button>
             <Button variant="secondary" size="sm" onClick={() => onNavigate('expenses')}><Wallet className="h-3.5 w-3.5" /> Expense</Button>
           </div>
         }
