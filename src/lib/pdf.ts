@@ -862,11 +862,19 @@ export async function buildLedgerPdf(params: {
     value: formatRs(totalPaidOrReceived),
     accent: [4, 120, 87],
   });
+  const isCustAdvance = isCustomer && closingBalance < -0.01;
+  const closingLabel = isCustAdvance
+    ? 'Advance (Refundable)'
+    : isCustomer
+      ? 'Closing Balance'
+      : 'Closing Payable';
+  const closingDisplayVal = isCustAdvance ? formatRs(Math.abs(closingBalance)) : formatRs(closingBalance);
+
   cards.push({
-    label: isCustomer ? 'Closing Balance' : 'Closing Payable',
-    value: formatRs(closingBalance),
-    accent: [37, 99, 235],
-    bg: [239, 246, 255],
+    label: closingLabel,
+    value: closingDisplayVal,
+    accent: isCustAdvance ? [4, 120, 87] : [37, 99, 235],
+    bg: isCustAdvance ? [236, 253, 245] : [239, 246, 255],
   });
 
   const gap = 2.5;
@@ -928,11 +936,11 @@ export async function buildLedgerPdf(params: {
         '',
         '',
         hasOpening
-          ? `Totals (incl. Opening ${formatRs(openingBalance)})  ·  Closing ${isCustomer ? 'Balance' : 'Payable'}`
-          : `Totals  ·  Closing ${isCustomer ? 'Balance' : 'Payable'}`,
+          ? `Totals (incl. Opening ${formatRs(openingBalance)})  ·  ${closingLabel}`
+          : `Totals  ·  ${closingLabel}`,
         totalDebit ? formatRs(totalDebit) : '—',
         totalCredit ? formatRs(totalCredit) : '—',
-        formatRs(closingBalance),
+        closingDisplayVal,
       ],
     ],
     theme: 'grid',
@@ -1005,9 +1013,9 @@ export async function buildLedgerPdf(params: {
   }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.setTextColor(37, 99, 235);
-  doc.text(isCustomer ? 'Closing Balance:' : 'Closing Payable:', 115.5, by + (hasOpening ? 1.5 : 2.6));
-  doc.text(formatRs(closingBalance), 194.5, by + (hasOpening ? 1.5 : 2.6), { align: 'right' });
+  doc.setTextColor(isCustAdvance ? 4 : 37, isCustAdvance ? 120 : 99, isCustAdvance ? 87 : 235);
+  doc.text(`${closingLabel}:`, 115.5, by + (hasOpening ? 1.5 : 2.6));
+  doc.text(closingDisplayVal, 194.5, by + (hasOpening ? 1.5 : 2.6), { align: 'right' });
 
   // Add footer line + page numbering on every page
   const totalPages = doc.getNumberOfPages();

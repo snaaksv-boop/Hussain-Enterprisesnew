@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Printer, Pencil, CheckCircle2, Truck, MessageCircle, X } from 'lucide-react';
+import { Download, Printer, Pencil, CheckCircle2, Truck, MessageCircle, X, XCircle } from 'lucide-react';
 import type { DeliveryChallan } from '../types';
 import { cleanPhoneForWhatsApp, formatDateShortMonth, formatDateTimeIN } from '../lib/format';
 import { buildDeliveryChallanPdf } from '../lib/pdf';
@@ -73,6 +73,11 @@ export const DeliveryChallanPreviewModal: React.FC<Props> = ({
           {onStatusChange && challan.status === 'Dispatched' && (
             <Button variant="secondary" size="sm" onClick={() => onStatusChange(challan.id, 'Delivered')}>
               <CheckCircle2 className="h-3.5 w-3.5" /> Mark Delivered
+            </Button>
+          )}
+          {onStatusChange && challan.status !== 'Cancelled' && (
+            <Button variant="danger" size="sm" onClick={() => onStatusChange(challan.id, 'Cancelled')}>
+              <XCircle className="h-3.5 w-3.5" /> Cancel Challan
             </Button>
           )}
           {onEdit && (

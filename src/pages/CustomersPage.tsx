@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Pencil, BookOpen, MessageCircle, Search, PhoneCall, CheckCircle2, CreditCard, Trash2 } from 'lucide-react';
+import { Plus, Pencil, BookOpen, MessageCircle, Search, PhoneCall, CheckCircle2, CreditCard, Trash2, Undo2 } from 'lucide-react';
 import type { AuthUser, BankAccount, Branch, Customer } from '../types';
 import { apiFetch } from '../lib/api';
 import { cleanPhoneForWhatsApp, formatDateIN, formatINR, todayISO } from '../lib/format';
@@ -50,6 +50,7 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
 
   const [ledgerData, setLedgerData] = useState<CustomerLedgerResponse | null>(null);
   const [payOpen, setPayOpen] = useState(false);
+  const [payDirection, setPayDirection] = useState<'in' | 'out'>('in');
   const [payInvoiceId, setPayInvoiceId] = useState('');
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(todayISO());
@@ -122,6 +123,7 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
       setLedgerData(res);
       if (resetPay) {
         setPayOpen(false);
+        setPayDirection('in');
         setPayInvoiceId('');
         setPayAmount(res.closing_balance > 0 ? String(res.closing_balance) : '');
         setPayDate(todayISO());
@@ -135,28 +137,35 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
     }
   };
 
-  const handleReceivePayment = async () => {
+  const handleSubmitPayment = async () => {
     if (!ledgerData) return;
     const amt = Number(payAmount);
     if (!amt || amt <= 0) {
-      toast('error', 'Enter a valid payment amount.');
+      toast('error', `Enter a valid ${payDirection === 'out' ? 'refund' : 'payment'} amount.`);
       return;
     }
-    const selectedInv = (ledgerData.invoices || []).find((i) => String(i.id) === payInvoiceId);
+    const isRefund = payDirection === 'out';
+    const selectedInv = !isRefund ? (ledgerData.invoices || []).find((i) => String(i.id) === payInvoiceId) : undefined;
     setPaySaving(true);
     try {
       const res = await apiFetch<{ ok: boolean; allocated?: Array<{ ref_no: string; amount: number }> }>('/api/payments', {
         method: 'POST',
         body: {
           branch_id: ledgerData.customer.branch_id,
-          direction: 'in',
+          direction: payDirection,
           party_type: 'customer',
           party_id: ledgerData.customer.id,
           party_name: ledgerData.customer.name,
           invoice_id: selectedInv ? selectedInv.id : null,
           ref_no: payRef.trim() || (selectedInv ? selectedInv.invoice_no : ''),
           payment_date: payDate || todayISO(),
-          remarks: payRemarks.trim() || (selectedInv ? `Payment received against ${selectedInv.invoice_no}` : 'Payment Received (On Account)'),
+          remarks:
+            payRemarks.trim() ||
+            (isRefund
+              ? 'Advance / Payment Returned to Customer'
+              : selectedInv
+                ? `Payment received against ${selectedInv.invoice_no}`
+                : 'Payment Received (On Account)'),
           splits: [
             {
               mode: payMode,
@@ -168,7 +177,9 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
         },
       });
       const adjList = res.allocated || [];
-      if (!selectedInv && adjList.length > 0) {
+      if (isRefund) {
+        toast('success', `Refund of ${formatINR(amt)} returned to ${ledgerData.customer.name} & ledger updated.`);
+      } else if (!selectedInv && adjList.length > 0) {
         toast('success', `Payment received & auto-adjusted against ${adjList.map((a) => a.ref_no).join(', ')}.`);
       } else {
         toast('success', 'Payment received & ledger updated.');
@@ -258,7 +269,11 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
                       <td className="px-4 py-3 text-slate-500">{c.category}</td>
                       <td className="px-4 py-3 font-mono text-[11px]">{c.gstin || '—'}</td>
                       <td className="px-4 py-3 text-right tabular-nums">{formatINR(c.total_billed || 0, false)}</td>
-                      <td className="px-4 py-3 text-right font-bold text-amber-700 dark:text-amber-400 tabular-nums">{formatINR(c.outstanding || 0, false)}</td>
+                      <td className={`px-4 py-3 text-right font-bold tabular-nums ${(c.outstanding || 0) < -0.01 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                        {(c.outstanding || 0) < -0.01
+                          ? `${formatINR(Math.abs(c.outstanding || 0), false)} Adv`
+                          : formatINR(c.outstanding || 0, false)}
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1">
                           <Button variant="ghost" size="sm" onClick={() => void openLedger(c.id)} title="Ledger"><BookOpen className="h-3.5 w-3.5 text-[#2563EB]" /></Button>
@@ -347,28 +362,63 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
                     <p className="text-[10px] text-emerald-700 dark:text-emerald-400">Total Received</p>
                     <p className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">{formatINR(ledgerData.total_received ?? 0)}</p>
                   </div>
-                  <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-2.5">
-                    <p className="text-[10px] text-[#2563EB]">Closing Balance</p>
-                    <p className="font-bold text-[#2563EB] tabular-nums mt-0.5">{formatINR(ledgerData.closing_balance)}</p>
+                  <div
+                    className={`rounded-lg border p-2.5 ${
+                      ledgerData.closing_balance < -0.01
+                        ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40'
+                        : 'border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30'
+                    }`}
+                  >
+                    <p className={`text-[10px] ${ledgerData.closing_balance < -0.01 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#2563EB]'}`}>
+                      {ledgerData.closing_balance < -0.01 ? 'Advance (Refundable)' : 'Closing Balance'}
+                    </p>
+                    <p className={`font-bold tabular-nums mt-0.5 ${ledgerData.closing_balance < -0.01 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#2563EB]'}`}>
+                      {formatINR(Math.abs(ledgerData.closing_balance))}
+                    </p>
                   </div>
                 </div>
               );
             })()}
 
             <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
-              <Button
-                variant={payOpen ? 'secondary' : 'primary'}
-                size="sm"
-                onClick={() => {
-                  if (!payOpen) {
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant={payOpen && payDirection === 'in' ? 'secondary' : 'primary'}
+                  size="sm"
+                  onClick={() => {
+                    if (payOpen && payDirection === 'in') {
+                      setPayOpen(false);
+                      return;
+                    }
+                    setPayDirection('in');
+                    setPayInvoiceId('');
                     setPayAmount(ledgerData.closing_balance > 0 ? String(ledgerData.closing_balance) : '');
                     setPayBankId(banks[0] ? String(banks[0].id) : '');
-                  }
-                  setPayOpen((v) => !v);
-                }}
-              >
-                <CreditCard className="h-3.5 w-3.5" /> {payOpen ? 'Hide Payment Form' : 'Receive Payment'}
-              </Button>
+                    setPayRemarks('');
+                    setPayOpen(true);
+                  }}
+                >
+                  <CreditCard className="h-3.5 w-3.5" /> {payOpen && payDirection === 'in' ? 'Hide Receive Form' : 'Receive Payment'}
+                </Button>
+                <Button
+                  variant={payOpen && payDirection === 'out' ? 'danger' : 'secondary'}
+                  size="sm"
+                  onClick={() => {
+                    if (payOpen && payDirection === 'out') {
+                      setPayOpen(false);
+                      return;
+                    }
+                    setPayDirection('out');
+                    setPayInvoiceId('');
+                    setPayAmount(ledgerData.closing_balance < -0.01 ? String(Math.abs(ledgerData.closing_balance)) : '');
+                    setPayBankId(banks[0] ? String(banks[0].id) : '');
+                    setPayRemarks('');
+                    setPayOpen(true);
+                  }}
+                >
+                  <Undo2 className="h-3.5 w-3.5 text-amber-600" /> {payOpen && payDirection === 'out' ? 'Hide Return Form' : 'Return Payment / Refund'}
+                </Button>
+              </div>
               <Button
                 variant="secondary"
                 size="sm"
@@ -399,31 +449,43 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
             </div>
 
             {payOpen && (
-              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-3">
-                <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">Receive Payment from {ledgerData.customer.name}</p>
+              <div
+                className={`rounded-xl border p-3 space-y-3 ${
+                  payDirection === 'out'
+                    ? 'border-amber-200 dark:border-amber-900 bg-amber-50/50 dark:bg-amber-950/20'
+                    : 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20'
+                }`}
+              >
+                <p className={`text-xs font-bold ${payDirection === 'out' ? 'text-amber-800 dark:text-amber-300' : 'text-emerald-800 dark:text-emerald-300'}`}>
+                  {payDirection === 'out'
+                    ? `Return Payment / Refund Advance to ${ledgerData.customer.name}`
+                    : `Receive Payment from ${ledgerData.customer.name}`}
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <Field label="Against Invoice (Optional)">
-                    <select
-                      className={inputCls}
-                      value={payInvoiceId}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPayInvoiceId(val);
-                        const inv = (ledgerData.invoices || []).find((i) => String(i.id) === val);
-                        if (inv && inv.balance_amount > 0) setPayAmount(String(inv.balance_amount));
-                      }}
-                    >
-                      <option value="">On Account (Auto-adjust oldest invoice)</option>
-                      {(ledgerData.invoices || [])
-                        .filter((i) => i.balance_amount > 0.01)
-                        .map((i) => (
-                          <option key={i.id} value={String(i.id)}>
-                            {i.invoice_no} (Due: {formatINR(i.balance_amount, false)})
-                          </option>
-                        ))}
-                    </select>
-                  </Field>
-                  <Field label="Amount (₹)" required>
+                  {payDirection === 'in' && (
+                    <Field label="Against Invoice (Optional)">
+                      <select
+                        className={inputCls}
+                        value={payInvoiceId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPayInvoiceId(val);
+                          const inv = (ledgerData.invoices || []).find((i) => String(i.id) === val);
+                          if (inv && inv.balance_amount > 0) setPayAmount(String(inv.balance_amount));
+                        }}
+                      >
+                        <option value="">On Account (Auto-adjust oldest invoice)</option>
+                        {(ledgerData.invoices || [])
+                          .filter((i) => i.balance_amount > 0.01)
+                          .map((i) => (
+                            <option key={i.id} value={String(i.id)}>
+                              {i.invoice_no} (Due: {formatINR(i.balance_amount, false)})
+                            </option>
+                          ))}
+                      </select>
+                    </Field>
+                  )}
+                  <Field label={payDirection === 'out' ? 'Refund Amount (₹)' : 'Amount (₹)'} required>
                     <input type="number" min="0" step="0.01" className={inputCls} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="0.00" />
                   </Field>
                   <Field label="Date">
@@ -445,14 +507,28 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
                   <Field label="Txn / Ref ID">
                     <input className={inputCls} value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="UTR / Cheque / Ref" />
                   </Field>
-                  <Field label="Remarks" className={payMode !== 'Cash' ? 'sm:col-span-3' : 'sm:col-span-2'}>
-                    <input className={inputCls} value={payRemarks} onChange={(e) => setPayRemarks(e.target.value)} placeholder="Optional payment note..." />
+                  <Field label="Remarks" className={payMode !== 'Cash' && payDirection === 'in' ? 'sm:col-span-3' : 'sm:col-span-2'}>
+                    <input
+                      className={inputCls}
+                      value={payRemarks}
+                      onChange={(e) => setPayRemarks(e.target.value)}
+                      placeholder={payDirection === 'out' ? 'Reason for returning advance...' : 'Optional payment note...'}
+                    />
                   </Field>
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button variant="secondary" size="sm" onClick={() => setPayOpen(false)}>Cancel</Button>
-                  <Button variant="primary" size="sm" disabled={paySaving} onClick={() => void handleReceivePayment()}>
-                    {paySaving ? 'Saving...' : 'Save Payment Received'}
+                  <Button
+                    variant={payDirection === 'out' ? 'danger' : 'primary'}
+                    size="sm"
+                    disabled={paySaving}
+                    onClick={() => void handleSubmitPayment()}
+                  >
+                    {paySaving
+                      ? 'Saving...'
+                      : payDirection === 'out'
+                        ? 'Save Payment Return / Refund'
+                        : 'Save Payment Received'}
                   </Button>
                 </div>
               </div>
@@ -474,11 +550,23 @@ export const CustomersPage: React.FC<Props> = ({ user, branchId, branches, compa
                   {ledgerData.ledger.length === 0 ? (
                     <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-400">No ledger transactions yet.</td></tr>
                   ) : ledgerData.ledger.map((l, i) => (
-                    <tr key={i} className={l.type === 'Payment' ? 'bg-emerald-50/30 dark:bg-emerald-950/10' : ''}>
+                    <tr
+                      key={i}
+                      className={
+                        l.type === 'Payment'
+                          ? 'bg-emerald-50/30 dark:bg-emerald-950/10'
+                          : l.type === 'Refund'
+                            ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                            : ''
+                      }
+                    >
                       <td className="px-3 py-2 whitespace-nowrap">{formatDateIN(l.date)}</td>
                       <td className="px-3 py-2 whitespace-nowrap font-medium">{l.ref}</td>
-                      <td className="px-3 py-2 max-w-[300px]">{l.particulars}</td>
-                      <td className="px-3 py-2 text-right whitespace-nowrap">{l.debit ? formatINR(l.debit, false) : '—'}</td>
+                      <td className="px-3 py-2 max-w-[300px]">
+                        {l.type === 'Refund' && <span className="font-semibold text-amber-700 dark:text-amber-400 mr-1">[Refund]</span>}
+                        {l.particulars}
+                      </td>
+                      <td className={`px-3 py-2 text-right whitespace-nowrap ${l.type === 'Refund' ? 'text-amber-700 dark:text-amber-400 font-medium' : ''}`}>{l.debit ? formatINR(l.debit, false) : '—'}</td>
                       <td className="px-3 py-2 text-right whitespace-nowrap text-emerald-700 dark:text-emerald-400">{l.credit ? formatINR(l.credit, false) : '—'}</td>
                       <td className="px-3 py-2 text-right whitespace-nowrap font-semibold">{formatINR(l.balance, false)}</td>
                     </tr>

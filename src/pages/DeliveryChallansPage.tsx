@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Eye, Pencil, Download, Trash2, Search, Layers, Truck, CheckCircle2, Save } from 'lucide-react';
+import { Plus, Eye, Pencil, Download, Trash2, Search, Layers, Truck, CheckCircle2, Save, XCircle } from 'lucide-react';
 import type { AuthUser, Branch, ComboTemplate, Customer, DeliveryChallan, DeliveryChallanLine, Product } from '../types';
 import { apiFetch } from '../lib/api';
 import { formatDateShortMonth, todayISO } from '../lib/format';
@@ -34,6 +34,7 @@ export const DeliveryChallansPage: React.FC<Props> = ({
 
   const [preview, setPreview] = useState<DeliveryChallan | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeliveryChallan | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<DeliveryChallan | null>(null);
 
   // Create / Edit SlideOver state
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -138,9 +139,21 @@ export const DeliveryChallansPage: React.FC<Props> = ({
 
   const handleStatusChange = async (id: number, nextStatus: 'Draft' | 'Dispatched' | 'Delivered' | 'Cancelled') => {
     try {
-      await apiFetch(`/api/delivery-challans/${id}/status`, { method: 'PATCH', body: { status: nextStatus } });
-      toast('success', `Challan marked as ${nextStatus}.`);
+      const res = await apiFetch<{
+        ok: boolean;
+        cancel_summary?: { restocked_items: number; cancelled_invoice_no: string | null; kept_advance_amount: number } | null;
+      }>(`/api/delivery-challans/${id}/status`, { method: 'PATCH', body: { status: nextStatus } });
+      if (nextStatus === 'Cancelled' && res.cancel_summary) {
+        const parts = ['Challan cancelled'];
+        if (res.cancel_summary.restocked_items > 0) parts.push(`${res.cancel_summary.restocked_items} item(s) stock IN`);
+        if (res.cancel_summary.cancelled_invoice_no) parts.push(`${res.cancel_summary.cancelled_invoice_no} removed from ledger`);
+        if (res.cancel_summary.kept_advance_amount > 0) parts.push('advance kept refundable in Customer Ledger');
+        toast('success', `${parts.join(' · ')}.`);
+      } else {
+        toast('success', `Challan marked as ${nextStatus}.`);
+      }
       if (preview && preview.id === id) setPreview({ ...preview, status: nextStatus });
+      setCancelTarget(null);
       void load();
     } catch (err) {
       toast('error', (err as Error).message);
@@ -335,6 +348,11 @@ export const DeliveryChallansPage: React.FC<Props> = ({
                         {dc.status === 'Dispatched' && (
                           <Button variant="ghost" size="sm" onClick={() => void handleStatusChange(dc.id, 'Delivered')} title="Mark Delivered">
                             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                          </Button>
+                        )}
+                        {dc.status !== 'Cancelled' && (
+                          <Button variant="ghost" size="sm" onClick={() => setCancelTarget(dc)} title="Cancel Challan (Auto Stock IN & Remove from Ledger)">
+                            <XCircle className="h-3.5 w-3.5 text-amber-600" />
                           </Button>
                         )}
                         <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(dc)} title="Delete">
@@ -537,8 +555,26 @@ export const DeliveryChallansPage: React.FC<Props> = ({
         logoUrl={logoUrl}
         onClose={() => setPreview(null)}
         onEdit={(dc) => void openEdit(dc.id)}
-        onStatusChange={(id, next) => void handleStatusChange(id, next)}
+        onStatusChange={(id, next) => {
+          if (next === 'Cancelled' && preview && preview.id === id) {
+            setCancelTarget(preview);
+            return;
+          }
+          void handleStatusChange(id, next);
+        }}
         onToast={toast}
+      />
+
+      <ConfirmModal
+        open={Boolean(cancelTarget)}
+        title="Cancel Delivery Challan"
+        message={`Cancel delivery challan ${cancelTarget?.challan_no || ''}? All products in this challan will automatically be returned to stock (Stock IN), and any linked invoice bill will be removed from the Customer Ledger. If the customer already paid an advance, it will stay as refundable credit in their ledger.`}
+        confirmLabel="Yes, Cancel & Stock IN"
+        onConfirm={() => {
+          if (!cancelTarget) return;
+          void handleStatusChange(cancelTarget.id, 'Cancelled');
+        }}
+        onCancel={() => setCancelTarget(null)}
       />
 
       <ConfirmModal

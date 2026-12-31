@@ -276,11 +276,115 @@ router.post('/delivery-challans', requirePermission('sales', 'create'), (req, re
   res.status(201).json({ challan: loadChallanFull(id) });
 });
 
+function cancelDeliveryChallanSideEffects(
+  dcId: number,
+  user: { id: number; name: string },
+): { restocked_items: number; cancelled_invoice_no: string | null; kept_advance_amount: number } {
+  const dc = get<{
+    id: number;
+    challan_no: string;
+    branch_id: number;
+    customer_id: number;
+    invoice_id: number | null;
+    status: string;
+  }>('SELECT id, challan_no, branch_id, customer_id, invoice_id, status FROM delivery_challans WHERE id=? AND deleted_at IS NULL', dcId);
+  if (!dc) return { restocked_items: 0, cancelled_invoice_no: null, kept_advance_amount: 0 };
+
+  let restockedItems = 0;
+  let cancelledInvoiceNo: string | null = null;
+  let keptAdvanceAmount = 0;
+
+  // Guard against double-restocking if already reversed
+  const alreadyRestocked = get<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt FROM stock_movements WHERE ref_type='challan_cancel' AND ref_id=?`,
+    dc.id,
+  );
+  if (!alreadyRestocked || Number(alreadyRestocked.cnt) === 0) {
+    const items = all<{
+      line_type: string;
+      product_id: number | null;
+      qty: number;
+      child_items_json: string;
+    }>('SELECT line_type, product_id, qty, child_items_json FROM delivery_challan_items WHERE challan_id=?', dc.id);
+
+    if (items.length > 0) {
+      deductLinesFromStock({
+        branchId: dc.branch_id,
+        lines: items.map((it) => ({
+          line_type: it.line_type,
+          product_id: it.product_id ?? null,
+          qty: Number(it.qty) || 0,
+          rate: 0,
+          child_items_json: it.child_items_json || '[]',
+        })),
+        refType: 'challan_cancel',
+        refId: dc.id,
+        refNo: dc.challan_no,
+        userId: user.id,
+        reverse: true,
+      });
+      restockedItems = items.length;
+    }
+  }
+
+  // Remove linked invoice bill from Customer Ledger & accounting entries (keep any paid amount as customer advance)
+  if (dc.invoice_id) {
+    const inv = get<{
+      id: number;
+      invoice_no: string;
+      customer_id: number;
+      grand_total: number;
+      paid_amount: number;
+      deleted_at: string | null;
+    }>('SELECT id, invoice_no, customer_id, grand_total, paid_amount, deleted_at FROM invoices WHERE id=?', dc.invoice_id);
+
+    if (inv && !inv.deleted_at) {
+      cancelledInvoiceNo = inv.invoice_no;
+      keptAdvanceAmount = round2(Number(inv.paid_amount) || 0);
+      run(
+        `UPDATE invoices SET deleted_at=datetime('now'), status='Cancelled', balance_amount=0, updated_at=datetime('now') WHERE id=?`,
+        inv.id,
+      );
+      run(`DELETE FROM accounting_entries WHERE ref_type='invoice' AND ref_id=?`, inv.id);
+
+      // Keep any previously linked payments as refundable Customer Advance on the ledger
+      const linkedPays = all<{ id: number; remarks: string }>(
+        `SELECT id, remarks FROM payments WHERE invoice_id=? AND deleted_at IS NULL`,
+        inv.id,
+      );
+      for (const p of linkedPays) {
+        const note = p.remarks
+          ? `${p.remarks} · Challan ${dc.challan_no} cancelled (kept as Advance)`
+          : `Advance · Challan ${dc.challan_no} cancelled`;
+        run(`UPDATE payments SET invoice_id=NULL, remarks=? WHERE id=?`, note, p.id);
+      }
+    }
+  }
+
+  logAudit({
+    user: user as Express.Request['user'],
+    branchId: dc.branch_id,
+    module: 'sales',
+    action: 'cancel_challan',
+    entityId: dc.id,
+    entityRef: dc.challan_no,
+    summary: `Cancelled challan ${dc.challan_no}${restockedItems ? ` · restocked ${restockedItems} line(s)` : ''}${cancelledInvoiceNo ? ` · removed ${cancelledInvoiceNo} from ledger` : ''}`,
+  });
+
+  return {
+    restocked_items: restockedItems,
+    cancelled_invoice_no: cancelledInvoiceNo,
+    kept_advance_amount: keptAdvanceAmount,
+  };
+}
+
 router.put('/delivery-challans/:id', requirePermission('sales', 'edit'), (req, res) => {
   const id = isValidId(req.params.id);
   const parsed = challanSchema.safeParse(req.body);
   if (!id || !parsed.success) { res.status(400).json({ error: 'Invalid delivery challan update.' }); return; }
   const d = parsed.data;
+  const prev = get<{ status: string }>('SELECT status FROM delivery_challans WHERE id=? AND deleted_at IS NULL', id);
+  if (!prev) { res.status(404).json({ error: 'Delivery challan not found.' }); return; }
   transaction(() => {
     run(
       `UPDATE delivery_challans SET customer_id=?, invoice_id=?, quotation_id=?, challan_date=?, dispatch_date=?, vehicle_no=?, deliver_to_address=?, driver_name=?, transport_name=?, status=?, notes=?, updated_at=datetime('now') WHERE id=? AND deleted_at IS NULL`,
@@ -294,6 +398,9 @@ router.put('/delivery-challans/:id', requirePermission('sales', 'edit'), (req, r
         id, it.line_type, it.product_id ?? null, it.combo_id ?? null, it.title, it.hsn_code, it.qty, it.unit, JSON.stringify(it.child_items), idx,
       );
     });
+    if (d.status === 'Cancelled' && prev.status !== 'Cancelled') {
+      cancelDeliveryChallanSideEffects(id, req.user!);
+    }
   });
   res.json({ challan: loadChallanFull(id) });
 });
@@ -304,8 +411,17 @@ router.patch('/delivery-challans/:id/status', requirePermission('sales', 'edit')
   if (!id || !['Draft', 'Dispatched', 'Delivered', 'Cancelled'].includes(status)) {
     res.status(400).json({ error: 'Invalid challan status.' }); return;
   }
-  run(`UPDATE delivery_challans SET status=?, updated_at=datetime('now') WHERE id=?`, status, id);
-  res.json({ ok: true });
+  const prev = get<{ status: string }>('SELECT status FROM delivery_challans WHERE id=? AND deleted_at IS NULL', id);
+  if (!prev) { res.status(404).json({ error: 'Delivery challan not found.' }); return; }
+
+  let cancelSummary: { restocked_items: number; cancelled_invoice_no: string | null; kept_advance_amount: number } | null = null;
+  transaction(() => {
+    run(`UPDATE delivery_challans SET status=?, updated_at=datetime('now') WHERE id=?`, status, id);
+    if (status === 'Cancelled' && prev.status !== 'Cancelled') {
+      cancelSummary = cancelDeliveryChallanSideEffects(id, req.user!);
+    }
+  });
+  res.json({ ok: true, cancel_summary: cancelSummary });
 });
 
 router.post('/delivery-challans/from-invoice/:invoiceId', requirePermission('sales', 'create'), (req, res) => {
